@@ -1,0 +1,449 @@
+"""Web dashboard + local JSON API for KineT-rex Super (`ktx dashboard`).
+
+Serves on 127.0.0.1 (default port 8095):
+  /            -> MODEL-ATLAS.html when found (the offline catalogue), else /console
+  /atlas       -> MODEL-ATLAS.html
+  /console     -> built-in live control panel (hardware, RAM, models, doctor, server)
+  /api/status  -> hardware + RAM + server summary (JSON)
+  /api/models  -> scanned models with placement plans (JSON)
+  /api/doctor  -> doctor report (JSON)
+  /api/ram     -> RAM status, safe-clean plan, top processes (JSON)
+  POST /api/ram/clean         {"dry_run": true|false}   (always "safe" mode only)
+  POST /api/server/start      {"model": "<id or name substring>", "ctx": 8192, "kv": "q8"}
+  POST /api/server/stop
+  POST /api/chat              {"messages": [...], ...}  -> proxied to llama-server /v1/chat/completions
+  OPTIONS *    -> CORS preflight for the atlas opened from file://
+
+Only stdlib. Bound to localhost by default; no self-elevation from the web API.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import platform
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__
+from .config import Config, load_config
+from .util import read_json, write_json, home_dir, human_bytes, MIB
+
+_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- data helpers
+
+def find_atlas(cfg: Config) -> Path | None:
+    cands: list[Path] = []
+    if cfg.get("atlas"):
+        cands.append(Path(str(cfg.get("atlas"))).expanduser())
+    env = os.environ.get("KTX_ATLAS")
+    if env:
+        cands.append(Path(env).expanduser())
+    here = Path(__file__).resolve().parent.parent
+    for base in (Path.cwd().resolve(), here, here.parent, home_dir()):
+        cands.append(base / "MODEL-ATLAS.html")
+        cands.append(base.parent / "MODEL-ATLAS.html")
+    seen = set()
+    for c in cands:
+        s = str(c)
+        if s in seen:
+            continue
+        seen.add(s)
+        try:
+            if c.is_file() and c.stat().st_size > 1000:
+                return c.resolve()
+        except OSError:
+            continue
+    return None
+
+
+_cache: dict[str, Any] = {"models": None, "models_at": 0.0, "profile": None, "profile_at": 0.0}
+
+
+def _profile(max_age: float = 20.0):
+    from .sysprobe import probe
+    now = time.time()
+    if _cache["profile"] is None or now - _cache["profile_at"] > max_age:
+        _cache["profile"] = probe()
+        _cache["profile_at"] = now
+    return _cache["profile"]
+
+
+def _models(max_age: float = 60.0, force: bool = False):
+    from .gguf import scan_models
+    now = time.time()
+    if force or _cache["models"] is None or now - _cache["models_at"] > max_age:
+        _cache["models"] = scan_models()
+        _cache["models_at"] = now
+    return _cache["models"]
+
+
+def api_status(cfg: Config) -> dict[str, Any]:
+    from . import ramtool, server as srv
+    p = _profile()
+    models = _models()
+    st = ramtool.status()
+    srv_st = srv.status()
+    d = {
+        "app": "kinetrex-super", "version": __version__, "ts": time.time(),
+        "hardware": {
+            "os": f"{p.os_name} {p.os_version}", "host": p.hostname, "arch": p.arch,
+            "cpu": p.cpu_name, "threads": p.cpu_threads, "avx2": p.cpu_avx2,
+            "ram_total_mb": p.ram_total_mb, "ram_available_mb": p.ram_available_mb,
+            "vram_mb": p.vram_mb, "gpu": p.gpu.name if p.gpu else None,
+            "gpu_free_mb": p.gpu.free_mb if p.gpu else None, "gpu_driver": p.gpu.driver if p.gpu else None,
+            "disk_kind": p.disk_kind, "disk_free_gb": p.disk_free_gb, "disk_path": p.disk_path,
+            "on_ac": p.on_ac, "battery": p.battery_percent, "admin": p.admin,
+        },
+        "memory": st,
+        "ram_tools": ramtool.reserve_advice(st.get("total", 0), st.get("avail", 0), int(cfg.data.get("ram", {}).get("reserve_mib", 2560))),
+        "top_processes": [{"name": n, "count": c, "ws_mib": m} for n, c, m in ramtool.top_processes(6)],
+        "server": srv_st,
+        "models": {"count": len(models), "total_gib": round(sum(m.size_gib for m in models), 1)},
+        "config": {"ctx": cfg.get("ctx"), "kv": cfg.get("kv"), "port": cfg.get("port")},
+    }
+    return d
+
+
+def api_models(cfg: Config, ctx: int | None = None, kv: str | None = None) -> dict[str, Any]:
+    from .planner import plan_for_model
+    from .gguf import auto_pick
+    p = _profile()
+    models = _models()
+    ctx = int(ctx or cfg.get("ctx") or 8192)
+    kv = kv or cfg.get("kv") or "q8"
+    rows = []
+    for m in models:
+        pl = plan_for_model(m, p, ctx, kv)
+        rows.append({
+            "id": m.id, "name": m.name, "path": m.path, "size_gib": m.size_gib, "category": m.category,
+            "special": m.special, "family": m.family, "arch": m.arch, "quant": m.quant_label,
+            "context_length": m.context_length, "layers": m.layers, "experts": m.experts,
+            "folder": m.folder, "shards": len(m.shards),
+            "placement": pl["placement"], "verdict": pl["verdict"], "speed_label": pl["speed_label"],
+            "gpu_layers": pl.get("gpu_layers"), "total_layers": pl.get("total_layers"),
+            "gpu_part_gib": pl.get("gpu_part_gib"), "ram_part_gib": pl.get("ram_part_gib"),
+            "disk_part_gib": pl.get("disk_part_gib"), "kv_gib": pl.get("kv_gib_at_ctx"),
+            "ctx_pick": pl.get("ctx_pick"), "flags": pl.get("flags", []), "note": pl.get("note", ""),
+        })
+    pick = auto_pick(models)
+    return {"ctx": ctx, "kv": kv, "count": len(rows), "recommended": pick.id if pick else None, "models": rows}
+
+
+def _find_model(cfg: Config, key: str):
+    from .planner import plan_for_model
+    models = _models()
+    k = (key or "").strip().lower()
+    if not k:
+        return None, None
+    for m in models:
+        if m.id.lower() == k:
+            return m, plan_for_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"))
+    matches = [m for m in models if k in m.name.lower() or k in m.path.lower() or k == m.folder.lower()]
+    if not matches:
+        return None, None
+    # prefer chat models, then smaller
+    order = {"llm": 0, "security": 1, "vision": 2}
+    matches.sort(key=lambda m: (order.get(m.category, 9), m.size_gib))
+    m = matches[0]
+    return m, plan_for_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"))
+
+
+# ---------------------------------------------------------------- HTTP handler
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"ktx/{__version__}"
+    cfg: Config = Config()
+    atlas: Path | None = None
+
+    def log_message(self, fmt, *args):  # quiet by default
+        if os.environ.get("KTX_DASHBOARD_LOG"):
+            super().log_message(fmt, *args)
+
+    def handle(self):
+        """One request; dropped client connections (tab closed mid-response) are ignored quietly."""
+        try:
+            super().handle()
+        except (ConnectionError, OSError):
+            pass
+
+    # ---- helpers
+    def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8", extra: dict | None = None):
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionError, OSError):
+            # the client went away (browser tab closed, page reloaded, server stopping); nothing to report
+            pass
+
+    def _json(self, obj: Any, code: int = 200):
+        self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"))
+
+    def _read_json(self) -> dict:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 8 * MIB:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _local_only(self) -> bool:
+        """Reject requests carrying a non-local Origin (basic CSRF guard for POST)."""
+        origin = self.headers.get("Origin") or ""
+        if not origin or origin == "null" or origin.startswith("file://"):
+            return True
+        host = (urlparse(origin).hostname or "").lower()
+        return host in ("localhost", "127.0.0.1", "::1")
+
+    # ---- routing
+    def do_OPTIONS(self):  # noqa: N802
+        self._send(204, b"")
+
+    def do_GET(self):  # noqa: N802
+        u = urlparse(self.path)
+        path = u.path
+        qs = parse_qs(u.query or "")
+        cfg = self.cfg
+        try:
+            if path in ("/", "/index.html"):
+                if self.atlas and self.atlas.is_file():
+                    return self._file(self.atlas)
+                return self._send(200, CONSOLE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            if path == "/atlas":
+                if self.atlas and self.atlas.is_file():
+                    return self._file(self.atlas)
+                return self._json({"error": "MODEL-ATLAS.html not found", "hint": "set KTX_ATLAS or config atlas"}, 404)
+            if path == "/console":
+                return self._send(200, CONSOLE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            if path == "/api/health":
+                return self._json({"ok": True, "app": "kinetrex-super", "version": __version__})
+            if path == "/api/status":
+                return self._json(api_status(cfg))
+            if path == "/api/models":
+                ctx = int(qs.get("ctx", [0])[0]) or None
+                kv = qs.get("kv", [None])[0]
+                return self._json(api_models(cfg, ctx, kv))
+            if path == "/api/doctor":
+                from .doctor import run_doctor
+                rep = run_doctor(cfg, quick=qs.get("quick", ["0"])[0] == "1")
+                return self._json(rep.to_dict())
+            if path == "/api/ram":
+                from . import ramtool
+                st = ramtool.status()
+                allow = tuple(cfg.data.get("ram", {}).get("allow", []))
+                reserve = int(cfg.data.get("ram", {}).get("reserve_mib", 2560))
+                return self._json({
+                    "status": st,
+                    "advice": ramtool.reserve_advice(st.get("total", 0), st.get("avail", 0), reserve),
+                    "plan": ramtool.plan_clean(dry_run=True, allow=allow),
+                    "top": [{"name": n, "count": c, "ws_mib": m} for n, c, m in ramtool.top_processes(8)],
+                    "last_clean": ramtool.last_clean_log(1),
+                    "reserve_mib": reserve,
+                })
+            if path == "/api/server":
+                from . import server as srv
+                return self._json(srv.status())
+            if path in ("/favicon.ico",):
+                return self._send(204, b"")
+            # static passthrough for same-folder assets requested by the atlas (none expected)
+            return self._json({"error": "not found", "path": path}, 404)
+        except (ConnectionError, BrokenPipeError):
+            return None  # client disconnected while we were answering
+        except Exception as e:  # noqa: BLE001
+            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def do_POST(self):  # noqa: N802
+        u = urlparse(self.path)
+        path = u.path
+        if not self._local_only():
+            return self._json({"error": "cross-origin POST rejected"}, 403)
+        body = self._read_json()
+        cfg = self.cfg
+        try:
+            if path == "/api/ram/clean":
+                from . import ramtool
+                with _lock:
+                    dry = bool(body.get("dry_run", True))
+                    allow = tuple(cfg.data.get("ram", {}).get("allow", []))
+                    rep = ramtool.clean(mode="safe", dry_run=dry, allow=allow)
+                return self._json({"ok": True, "report": rep})
+            if path == "/api/server/start":
+                from . import server as srv, engines as eng
+                with _lock:
+                    if body.get("model"):
+                        m, plan = _find_model(cfg, str(body["model"]))
+                        if not m:
+                            return self._json({"ok": False, "error": f"model not found: {body['model']}"}, 404)
+                    elif srv.running_state():
+                        return self._json({"ok": True, "already": True, **srv.status()})
+                    else:
+                        return self._json({"ok": False, "error": "model required"}, 400)
+                    if plan.get("placement") == "unsupported":
+                        return self._json({"ok": False, "error": plan.get("verdict")}, 400)
+                    e = eng.primary_engine(cfg.get("engine_dir") or None)
+                    if not e:
+                        return self._json({"ok": False, "error": "no llama-server engine found"}, 400)
+                    ctx = int(body.get("ctx") or cfg.get("ctx") or 8192)
+                    if body.get("kv"):
+                        plan["kv"] = body["kv"]
+                    plan2 = plan
+                    if ctx != plan.get("ctx_pick"):
+                        from .planner import plan_for_model
+                        plan2 = plan_for_model(m, _profile(), ctx, plan.get("kv") or cfg.get("kv"))
+                    st = srv.start(e.dir, plan2, cfg, port=int(body.get("port") or cfg.get("port") or 8080),
+                                   ctx=ctx, wait=False)
+                return self._json(st)
+            if path == "/api/server/stop":
+                from . import server as srv
+                with _lock:
+                    res = srv.stop()
+                return self._json(res)
+            if path == "/api/chat":
+                from . import server as srv
+                st = srv.running_state()
+                if not st:
+                    return self._json({"error": "no model server running; POST /api/server/start first"}, 409)
+                payload = {k: v for k, v in body.items() if k in ("messages", "prompt", "max_tokens", "temperature", "stream", "top_p", "model", "n_predict")}
+                payload["stream"] = False
+                code, data = srv.http_json(f"http://{st['host']}:{st['port']}/v1/chat/completions", payload, timeout=300)
+                return self._json(data if isinstance(data, dict) else {"raw": data}, code if code else 502)
+            return self._json({"error": "not found", "path": path}, 404)
+        except (ConnectionError, BrokenPipeError):
+            return None  # client disconnected while we were answering
+        except Exception as e:  # noqa: BLE001
+            return self._json({"error": f"{type(e).__name__}: {e}"}, 500)
+
+    def _file(self, path: Path):
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            return self._json({"error": str(e)}, 500)
+        ctype = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        self._send(200, data, ctype)
+
+
+def make_server(port: int = 8095, host: str = "127.0.0.1", cfg: Config | None = None) -> ThreadingHTTPServer:
+    cfg = cfg or load_config()
+    Handler.cfg = cfg
+    atlas = find_atlas(cfg)
+    Handler.atlas = atlas
+    srv = ThreadingHTTPServer((host, int(port)), Handler)
+    srv.daemon_threads = True
+    os.environ["KTX_OWN_DASHBOARD_PORT"] = str(int(port))  # so a doctor run from the dashboard does not flag its own port
+    srv.atlas_path = str(atlas) if atlas else None  # type: ignore[attr-defined]
+    return srv
+
+
+def serve(port: int | None = None, host: str | None = None, cfg: Config | None = None) -> None:
+    cfg = cfg or load_config()
+    port = int(port or cfg.get("dashboard_port") or 8095)
+    host = host or "127.0.0.1"
+    srv = make_server(port, host, cfg)
+    atlas = srv.atlas_path  # type: ignore[attr-defined]
+    print(f"KineT-rex Super dashboard on http://{host}:{port}")
+    print(f"  atlas:   {atlas or '(not found — serving built-in console at /console)'}")
+    print(f"  console: http://{host}:{port}/console")
+    print("  API:     /api/status /api/models /api/doctor /api/ram /api/server")
+    print("Press Ctrl+C to stop.")
+    try:
+        srv.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        print("\nstopping dashboard")
+    finally:
+        srv.server_close()
+
+
+# ---------------------------------------------------------------- built-in console page
+
+CONSOLE_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KTX Console — KineT-rex Super</title>
+<style>
+:root{--bg:#0d1014;--panel:#141a21;--line:#24303c;--ink:#e8edf2;--dim:#8ba0b3;--amber:#ffb454;--green:#7ddc9a;--red:#ff7b72;--blue:#73b7ff;--mono:ui-monospace,'Cascadia Code',Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;gap:14px;align-items:center;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0d1014ee;backdrop-filter:blur(8px);z-index:5}
+header h1{font-size:16px;margin:0;letter-spacing:.06em}header h1 b{color:var(--amber)}
+nav{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}nav a,nav button{color:var(--ink);text-decoration:none;border:1px solid var(--line);background:var(--panel);padding:5px 11px;border-radius:7px;font:inherit;cursor:pointer}
+nav a:hover,nav button:hover{border-color:var(--amber)}main{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;padding:18px 22px;max-width:1500px;margin:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}.span4{grid-column:span 4}.span6{grid-column:span 6}.span8{grid-column:span 8}.span12{grid-column:span 12}
+@media(max-width:1000px){.span4,.span6,.span8{grid-column:span 12}}
+.card h2{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+.big{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}.sub{color:var(--dim);font-size:12px}
+.bar{height:9px;background:#1e2833;border-radius:9px;overflow:hidden;margin:8px 0 4px;display:flex}.bar i{display:block;height:100%}
+code,.mono{font-family:var(--mono);font-size:12px}pre{font-family:var(--mono);font-size:12px;background:#0b0f13;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:280px;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th{color:var(--dim);text-align:left;font-weight:600;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:5px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
+td{padding:5px 6px;border-bottom:1px solid #1c2630;vertical-align:top}tr:hover td{background:#18212b}.tablewrap{max-height:520px;overflow:auto}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid}
+.p-gpu{color:var(--green);border-color:#2e6b45;background:#12261a}.p-hybrid{color:var(--amber);border-color:#6e5220;background:#261d0e}.p-mmap{color:#ff9f6e;border-color:#6e3a20;background:#26160e}
+.p-unsupported{color:var(--red);border-color:#6e2a26;background:#261110}.p-runner{color:var(--blue);border-color:#214f78;background:#0f1f2e}.p-companion,.p-cpu{color:var(--dim);border-color:var(--line)}
+.ok{color:var(--green)}.warn{color:var(--amber)}.fail{color:var(--red)}button.act{background:#1b2530;color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px 12px;cursor:pointer;font:inherit}
+button.act:hover{border-color:var(--amber)}button.act.primary{border-color:#7a5a22;background:#2a2010;color:var(--amber)}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);border-radius:7px;padding:6px 9px;font:inherit}
+.finding{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #1a232c;font-size:12.5px}.finding .tag{font-weight:700;min-width:56px}.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
+.dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}.dot.off{background:#4a5a6a}
+</style></head><body>
+<header><h1>KINET<b>REX</b>·SUPER <span class="sub" id="ver"></span></h1>
+<div class="row" style="margin-left:12px"><span class="dot off" id="srvdot"></span><span class="sub" id="srvlabel">server: checking…</span></div>
+<nav><a href="/atlas" id="atlLink">Atlas ↗</a><a href="/console">Console</a><button onclick="loadAll()">Refresh</button></nav></header>
+<main>
+ <div class="card span4"><h2>Hardware</h2><div id="hw" class="sub">loading…</div></div>
+ <div class="card span4"><h2>Memory</h2><div id="mem">loading…</div><div class="row" style="margin-top:10px"><button class="act" onclick="ramClean(true)">Preview clean</button><button class="act primary" onclick="ramClean(false)">Clean RAM (safe)</button></div><div class="sub" id="rammsg" style="margin-top:8px"></div></div>
+ <div class="card span4"><h2>Model server</h2><div id="srvbox" class="sub">loading…</div><div class="row" style="margin-top:8px"><button class="act" onclick="srvStop()">Stop server</button></div><pre id="srvlog" style="margin-top:8px;display:none"></pre></div>
+ <div class="card span12"><h2>Models <span class="sub" id="mcount"></span></h2>
+  <div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="filter models…" style="flex:1;min-width:180px" oninput="renderModels()"><select id="ctxsel" onchange="loadModels()"><option value="4096">ctx 4096</option><option value="8192" selected>ctx 8192</option><option value="16384">ctx 16384</option><option value="32768">ctx 32768</option></select><select id="kvsel" onchange="loadModels()"><option value="q8" selected>KV q8</option><option value="f16">KV f16</option><option value="q4">KV q4</option></select></div>
+  <div class="tablewrap"><table><thead><tr><th>Model</th><th>Size</th><th>Category</th><th>Placement</th><th>Est. speed</th><th>Verdict</th><th></th></tr></thead><tbody id="mbody"></tbody></table></div></div>
+ <div class="card span8"><h2>Doctor</h2><div class="row" style="margin-bottom:8px"><button class="act" onclick="runDoctor(false)">Run full doctor</button><button class="act" onclick="runDoctor(true)">Quick check</button><span class="sub" id="docsum"></span></div><div id="doc"></div></div>
+ <div class="card span4"><h2>Top processes (RSS)</h2><div id="top" class="sub">loading…</div><h2 style="margin-top:14px">RAM clean log</h2><div id="ramlog" class="sub">no cleans logged yet</div></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);const fmtMiB=m=>m==null?'—':(m>=1024?(m/1024).toFixed(1)+' GB':m+' MiB');
+let LAST={models:[]};
+async function api(path,opt){const r=await fetch(path,opt);const txt=await r.text();let d;try{d=JSON.parse(txt)}catch(e){d={raw:txt}}if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+function setText(id,t){$(id).textContent=t}
+async function loadStatus(){try{const s=await api('/api/status');$('ver').textContent='v'+s.version;const h=s.hardware;
+ $('hw').innerHTML=`<div class="big" style="font-size:16px">${h.gpu||'No GPU'}${h.vram_mb?' · '+(h.vram_mb/1024).toFixed(1)+' GB':''}</div>
+ <div>${h.cpu||'?'} · ${h.threads} threads ${h.avx2===false?'· no AVX2':''}</div>
+ <div class="sub">${h.os} · ${h.disk_kind||'?'} · ${h.disk_free_gb!=null?h.disk_free_gb+' GB free':''}${h.gpu_free_mb?' · GPU free '+(h.gpu_free_mb/1024).toFixed(1)+' GB':''}</div>`;
+ const m=s.memory;const tot=m.total||1;const used=Math.max(0,m.in_use||0);const stby=m.standby||0;const free=m.free||0;
+ $('mem').innerHTML=`<div class="big">${fmtMiB(m.avail)} <span class="sub">available of ${fmtMiB(m.total)}</span></div>
+ <div class="bar" title="in use / standby / free"><i style="width:${Math.min(100,used/tot*100)}%;background:#e0604f"></i><i style="width:${Math.min(100,stby/tot*100)}%;background:#4f86c6"></i><i style="width:${Math.min(100,free/tot*100)}%;background:#39a26b"></i></div>
+ <div class="sub">in use ${fmtMiB(used)} · ${m.platform==='windows'?'standby':'cache'} ${fmtMiB(stby)} · free ${fmtMiB(free)} · pool budget ${fmtMiB(s.ram_tools.usable_mib)}</div>`;
+ $('top').innerHTML=(s.top_processes||[]).map(p=>`<div class="finding"><span style="flex:1">${p.name}${p.count>1?' ×'+p.count:''}</span><span class="mono">${fmtMiB(p.ws_mib)}</span></div>`).join('');
+ const sv=s.server||{};const dot=$('srvdot');dot.className='dot '+(sv.running&&sv.healthy?'on':'off');
+ setText('srvlabel',sv.running?(sv.healthy?('serving '+sv.model+' :'+sv.port):'starting / unhealthy pid '+sv.pid):'server: stopped');
+ $('srvbox').innerHTML=sv.running?`<div class="big" style="font-size:15px">${sv.model||'?'}</div><div>${sv.placement} · ctx ${sv.ctx} · KV ${sv.kv}</div><div class="sub">${sv.url} · pid ${sv.pid} · up ${Math.round(sv.uptime_s)}s</div><div class="row" style="margin-top:6px"><a class="act" href="${sv.url}/" target="_blank" style="text-decoration:none">Open llama-server UI ↗</a></div>`:`<div>No managed server running.</div><div class="sub">Pick a model below and press Launch.</div>`;
+ }catch(e){setText('srvlabel','dashboard API error: '+e.message)}}
+async function loadModels(){try{const ctx=$('ctxsel').value,kv=$('kvsel').value;const d=await api('/api/models?ctx='+ctx+'&kv='+kv);LAST.models=d.models;$('mcount').textContent=d.count+' files · '+ctx+' ctx · '+kv;renderModels()}catch(e){$('mbody').innerHTML='<tr><td colspan="7" class="fail">'+e.message+'</td></tr>'}}
+function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=LAST.models.filter(m=>!q||(m.name+' '+m.category+' '+m.folder+' '+m.placement).toLowerCase().includes(q));$('mbody').innerHTML=rows.map(m=>`<tr><td><b>${m.name}</b><div class="sub">${m.quant||''} ${m.arch||''} · ${m.folder}</div></td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${m.category}${m.special?' · '+m.special:''}</td><td><span class="pill p-${m.placement}">${m.placement}</span>${m.gpu_layers!=null&&m.total_layers?'<div class="sub">'+m.gpu_layers+'/'+m.total_layers+' layers</div>':''}</td><td>${m.speed_label||'—'}</td><td class="sub" style="max-width:330px">${m.verdict||''}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${m.path.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Launch</button>`:''}</td></tr>`).join('')}
+async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value;$('srvbox').innerHTML='<span class="warn">starting '+path.split(/[\\/]/).pop()+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+e.message+'</span>'}}
+async function srvStop(){try{await api('/api/server/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setTimeout(loadStatus,400)}catch(e){alert(e.message)}}
+async function ramClean(dry){try{$('rammsg').textContent=dry?'previewing…':'cleaning…';const r=await api('/api/ram/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:dry})});const rep=r.report;const plan=rep.plan;
+ if(dry){$('rammsg').textContent='Would trim '+(plan?plan.trim.length:0)+' processes (~'+(plan?plan.planned_mib:0)+' MiB). Nothing was changed.'}
+ else{$('rammsg').textContent='Trimmed '+rep.trimmed.length+' processes · gain '+(rep.gain_mib>=0?'+':'')+rep.gain_mib+' MiB'+(rep.small?' · Windows reclaims memory on its own; the gain is small':'');loadStatus();loadRamLog()}}catch(e){$('rammsg').innerHTML='<span class="fail">'+e.message+'</span>'}}
+async function loadRamLog(){try{const r=await api('/api/ram');const l=r.last_clean;if(l&&l.length){const x=l[0];$('ramlog').innerHTML=`last: ${x.time} · ${x.mode}${x.dry_run?' (dry)':''} · gain ${x.gain_mib>=0?'+':''}${x.gain_mib} MiB (${x.avail_before_mib}→${x.avail_after_mib} MiB) · trimmed ${(x.trimmed||[]).length}`}else{$('ramlog').textContent='no cleans logged yet'}}catch(e){}}
+async function runDoctor(quick){$('doc').innerHTML='<span class="sub">running…</span>';try{const d=await api('/api/doctor?quick='+(quick?1:0));const c=d.counts;$('docsum').innerHTML=`<span class="fail">${c.fail} failed</span> · <span class="warn">${c.warn} warnings</span> · <span class="ok">${c.ok} ok</span> · ${c.info} info · ${Math.round(d.elapsed_ms)} ms`;
+ $('doc').innerHTML=d.findings.map(f=>`<div class="finding"><span class="tag ${f.status==='ok'?'ok':f.status==='warn'?'warn':f.status==='fail'?'fail':''}">${f.status.toUpperCase()}</span><span><b>${f.title}</b>: ${f.detail}${f.fix?'<div class="sub">→ '+f.fix+'</div>':''}</span></div>`).join('')}catch(e){$('doc').innerHTML='<span class="fail">'+e.message+'</span>'}}
+function loadAll(){loadStatus();loadModels();loadRamLog()}
+loadAll();setInterval(loadStatus,4000);
+</script></body></html>"""

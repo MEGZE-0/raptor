@@ -1,0 +1,129 @@
+"""Configuration for KineT-rex Super (ktx): ~/.kinetrex-super/config.json.
+
+Cross-platform, stdlib only. Unknown keys are preserved; invalid values fall back
+to defaults with a warning recorded in `Config.warnings`.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from .util import home_dir, write_json, read_json
+
+DEFAULTS: dict[str, Any] = {
+    "model": "",              # preferred default model (substring or path); empty = auto pick
+    "kv": "q8",               # f16 | q8 | lowloss | q4
+    "ctx": 8192,
+    "layout": "auto",         # auto | fast | strict (passed to the original chat UI)
+    "host": "127.0.0.1",
+    "port": 8080,             # llama-server port
+    "dashboard_port": 8095,   # web dashboard / atlas live API
+    "engine_dir": "",         # directory holding llama-server; empty = auto-discover
+    "model_roots": [],        # extra directories to scan for models
+    "atlas": "",              # path to MODEL-ATLAS.html; empty = auto-discover
+    "results_dir": "",        # RAM clean log directory; empty = <home>/results
+    "search": {"provider": "duckduckgo", "tavily_key": "", "brave_key": ""},
+    "think": {"low": 1024, "mid": 2048, "high": 4096, "max": 8192},
+    "ram": {"reserve_mib": 2560, "allow": []},
+    "ui": {"mode": "auto"},
+}
+
+KV_CHOICES = ("f16", "q8", "lowloss", "q4")
+LAYOUT_CHOICES = ("auto", "fast", "strict")
+
+
+def config_path() -> Path:
+    return home_dir() / "config.json"
+
+
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+class Config:
+    def __init__(self, data: dict | None = None):
+        self.data = _merge(DEFAULTS, data or {})
+        self.warnings: list[str] = []
+        self._validate()
+
+    def _validate(self) -> None:
+        d = self.data
+        if not isinstance(d.get("ctx"), int) or d["ctx"] < 512:
+            self.warnings.append("ctx: expected an integer >= 512, using 8192")
+            d["ctx"] = 8192
+        if d.get("kv") not in KV_CHOICES:
+            self.warnings.append(f"kv: expected one of {KV_CHOICES}, using q8")
+            d["kv"] = "q8"
+        if d.get("layout") not in LAYOUT_CHOICES:
+            self.warnings.append(f"layout: expected one of {LAYOUT_CHOICES}, using auto")
+            d["layout"] = "auto"
+        for key in ("port", "dashboard_port"):
+            if not isinstance(d.get(key), int) or not (1 <= d[key] <= 65535):
+                self.warnings.append(f"{key}: expected 1..65535")
+                d[key] = DEFAULTS[key]
+        if not isinstance(d.get("ram"), dict):
+            self.warnings.append("ram: expected an object, using defaults")
+            d["ram"] = copy.deepcopy(DEFAULTS["ram"])
+        if not isinstance(d["ram"].get("allow", []), list):
+            self.warnings.append("ram.allow: expected a list of process names")
+            d["ram"]["allow"] = []
+        if not isinstance(d.get("model_roots"), list):
+            self.warnings.append("model_roots: expected a list of directories")
+            d["model_roots"] = []
+
+    def __getitem__(self, key: str) -> Any:
+        return self.data.get(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def save(self) -> Path:
+        p = config_path()
+        write_json(p, self.data)
+        return p
+
+    def results_dir(self) -> Path:
+        rd = self.data.get("results_dir") or str(home_dir() / "results")
+        p = Path(rd).expanduser()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+def load_config(path: Path | None = None) -> Config:
+    p = path or config_path()
+    raw = read_json(p, None)
+    if raw is None:
+        cfg = Config()
+    elif isinstance(raw, dict):
+        cfg = Config(raw)
+    else:
+        cfg = Config()
+        cfg.warnings.append("config file is not a JSON object; defaults used")
+    # environment overrides
+    if os.environ.get("KTX_CTX", "").isdigit():
+        cfg.data["ctx"] = int(os.environ["KTX_CTX"])
+    if os.environ.get("KTX_KV") in KV_CHOICES:
+        cfg.data["kv"] = os.environ["KTX_KV"]
+    if os.environ.get("KTX_PORT", "").isdigit():
+        cfg.data["port"] = int(os.environ["KTX_PORT"])
+    if os.environ.get("KTX_ENGINE_DIR"):
+        cfg.data["engine_dir"] = os.environ["KTX_ENGINE_DIR"]
+    return cfg
+
+
+def ensure_config(cfg: Config) -> Path | None:
+    """Write the config file if it does not exist yet."""
+    p = config_path()
+    if not p.exists():
+        cfg.save()
+        return p
+    return None

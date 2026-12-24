@@ -1,5 +1,7 @@
 # KineT-rex (Public Open-Core Layer)
 
+> **Fork note — KineT-rex Super (`ktx`) 2.0.0.** This repository is a fork of the public open layer. See [KTX_README.md](./KTX_README.md) for the cross-platform `ktx` launcher, fit planner, RAM toolkit, doctor, server manager and web dashboard that sit alongside the unmodified `tools/kinetrex/` modules described below.
+
 **Run 26B–280B Mixture-of-Experts models locally on ordinary Windows laptops (4 GB GPU or CPU-only).**
 
 - **Website & Benchmarks:** https://kinet-rex.pages.dev/

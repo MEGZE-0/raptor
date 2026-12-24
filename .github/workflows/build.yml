@@ -1,0 +1,90 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test deps
+        run: python -m pip install --upgrade pip psutil pillow pytest
+      - name: Run ktx unit tests
+        run: python -X utf8 -m pytest ktx/tests -q
+
+  build:
+    name: build ${{ matrix.os }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: ktx-windows-x64
+            exe: dist/ktx.exe
+          - os: ubuntu-latest
+            artifact: ktx-linux-x64
+            exe: dist/ktx
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build deps
+        run: python -m pip install --upgrade pip pyinstaller psutil pillow pytest
+      - name: Build single-file binary
+        run: python -m PyInstaller --noconfirm --clean packaging/ktx.spec
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          "${{ matrix.exe }}" version
+          "${{ matrix.exe }}" --version
+          "${{ matrix.exe }}" doctor --quick --json > doctor.json || true
+          python -c "import json;d=json.load(open('doctor.json',encoding='utf-8'));print('doctor findings:',len(d['findings']))"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.exe }}
+            doctor.json
+          if-no-files-found: error
+
+  release:
+    name: attach binaries to release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare release files
+        run: |
+          mkdir -p release
+          cp artifacts/ktx-windows-x64/ktx.exe release/ktx-windows-x64.exe
+          cp artifacts/ktx-linux-x64/ktx release/ktx-linux-x64
+          chmod +x release/ktx-linux-x64
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
