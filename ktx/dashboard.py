@@ -263,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/server":
                 from . import server as srv
                 return self._json(srv.status())
+            if path == "/api/learn":
+                from . import learn
+                return self._json(learn.status_dict(cfg))
             if path in ("/favicon.ico",):
                 return self._send(204, b"")
             # static passthrough for same-folder assets requested by the atlas (none expected)

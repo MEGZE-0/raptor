@@ -1,13 +1,13 @@
 # rpmbuild spec for ktx (KineT-rex Super) - built from the PyInstaller binary.
 #
-#   rpmbuild --define "ktx_version 2.1.0" --define "ktx_binary /abs/path/dist/ktx" -bb packaging/linux/kinetrex-super.spec
+#   rpmbuild --define "ktx_version 2.2.0" --define "ktx_binary /abs/path/dist/ktx" -bb packaging/linux/kinetrex-super.spec
 #
 # packaging/linux/build-packages.sh fills the defines and topdir for you.
 %global debug_package %{nil}
 %global _binary_payload w9.gzdio
 
 %if ! %{defined ktx_version}
-%global ktx_version 2.1.0
+%global ktx_version 2.2.0
 %endif
 %if ! %{defined ktx_binary}
 %global ktx_binary %{_sourcedir}/ktx
@@ -57,6 +57,11 @@ install -Dm644 "%{ktx_root}/packaging/THIRD_PARTY_NOTICES.md" "%{buildroot}%{_da
 
 %changelog
 * Fri Dec 25 2026 KineT-rex Super contributors - %{version}-1
+- 2.2.0: self-learning harness (`ktx learn`, `ktx run` scoring, draft → refined
+  final enhancement, reflection lessons, versioned playbook with before/after
+  diffs, undo/revert/reset/train, playbook injection, smart-rate task journal,
+  `learn` config block, report + dashboard /api/learn exposure).
+* Fri Dec 25 2026 KineT-rex Super contributors - 2.1.0-1
 - 2.1.0: upstream parity (chat/serve/pull/models/doctor --disk/RAM clean on
   launch) plus measured benchmarks, disk speed probe, verify/dedupe/gc/space,
   one-shot run, report and Linux packaging.

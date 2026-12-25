@@ -65,8 +65,8 @@ Environment overrides for `build-packages.sh`: `KTX_VERSION` (default read from 
 `mkpkg.py` can also be called directly:
 
 ```bash
-python3 packaging/linux/mkpkg.py all --version 2.1.0 --binary dist/ktx --out dist/packages
-python3 packaging/linux/mkpkg.py deb --version 2.1.0 --binary dist/ktx   # or arch | tarball
+python3 packaging/linux/mkpkg.py all --version 2.2.0 --binary dist/ktx --out dist/packages
+python3 packaging/linux/mkpkg.py deb --version 2.2.0 --binary dist/ktx   # or arch | tarball
 ```
 
 Reproducibility: pass `--epoch N` (or `SOURCE_DATE_EPOCH=N`) to pin tar mtimes and the gzip header timestamp.
@@ -86,7 +86,7 @@ Arch users can also build from source with the binary-release `PKGBUILD` (and `.
 RPM can be built directly:
 
 ```bash
-rpmbuild -bb --define "ktx_version 2.1.0" --define "ktx_binary /abs/path/dist/ktx" \
+rpmbuild -bb --define "ktx_version 2.2.0" --define "ktx_binary /abs/path/dist/ktx" \
   --define "ktx_root /abs/path/kinetrex-super" packaging/linux/kinetrex-super.spec
 ```
 
@@ -110,7 +110,7 @@ At run time the frozen app resolves `tools/kinetrex` relative to `sys._MEIPASS`,
 `.github/workflows/build.yml` runs on pushes, pull requests, tags (`v*`) and manual dispatch:
 
 1. **test** — matrix `windows-latest`, `ubuntu-latest`: installs test deps, runs `python -X utf8 -m pytest ktx/tests -q`.
-2. **build** — matrix Windows / Ubuntu: runs PyInstaller, smoke-tests the binary (`version`, `--version`, `doctor --quick --json`, then parses the JSON), uploads artifacts `ktx-windows-x64` (`ktx.exe`) and `ktx-linux-x64` (`ktx`). On Linux it then installs `zstd` and `rpm` (for `rpmbuild`), runs `bash -n packaging/linux/build-packages.sh`, and builds `dist/packages/*` via `KTX_BIN=dist/ktx KTX_OUT=dist/packages bash packaging/linux/build-packages.sh`; when `dpkg-deb` is available the deb is inspected (`dpkg-deb -I`, `dpkg-deb -c`). The packages are uploaded as artifact `ktx-linux-packages`.
+2. **build** - matrix Windows / Ubuntu: runs PyInstaller, smoke-tests the binary (`version`, `--version`, `doctor --quick --json`, then parses the JSON; `learn status --json`, `learn teach`, `learn diff`, `learn undo` in an isolated `KTX_HOME`), uploads artifacts `ktx-windows-x64` (`ktx.exe`) and `ktx-linux-x64` (`ktx`). On Linux it then installs `zstd` and `rpm` (for `rpmbuild`), runs `bash -n packaging/linux/build-packages.sh`, and builds `dist/packages/*` via `KTX_BIN=dist/ktx KTX_OUT=dist/packages bash packaging/linux/build-packages.sh`; when `dpkg-deb` is available the deb is inspected (`dpkg-deb -I`, `dpkg-deb -c`). The packages are uploaded as artifact `ktx-linux-packages`.
 3. **release** — on `v*` tags only: downloads all artifacts, copies them into `release/` (`ktx-windows-x64.exe`, `ktx-linux-x64`, and every file from `ktx-linux-packages` — `.deb`, `.pkg.tar.zst`, `.rpm`, portable `.tar.gz`), and attaches them to the GitHub release.
 
 Note for the smoke test step: the workflow uses `shell: bash` on both runners so redirection produces plain UTF-8 JSON.
@@ -152,11 +152,11 @@ Both scripts build the binary first if `dist/` is missing. `-AddToPath` / PATH e
 .venv/bin/python -X utf8 -m pytest ktx/tests -q             # Linux/macOS
 ```
 
-The `ktx` suite needs no GPU, no network and no real model files: GGUF parsing uses synthetic files in `tmp_path`, the planner is tested on synthetic profiles (including NVFP4-on-Ampere rejection and disk-tier speed ordering), and HTTP probes use local stub servers. `ktx/tests/test_extras.py` adds coverage for the 2.1 features: `benchstore.parse_bench_output` (JSON / markdown / CSV) and planner measured overrides, `diskbench.measure` on a temp folder, `roles.find_mmproj_for_plan`, server `build_command` flags / `diagnose_failure` / saved API keys / free-RAM clean, `pull` against a local Hugging Face API stub (tree listing, Range resume, SHA-256 mismatch, tokens, presets, explicit `--file`), `store` verify / dedupe / gc / space, `run` payload + `post_chat` and the `ktx run` CLI against a stub, `report` escaping, `doctor._check_disk_speed`, the new CLI arguments, and the deb / Arch / tarball builders.
+The `ktx` suite needs no GPU, no network and no real model files: GGUF parsing uses synthetic files in `tmp_path`, the planner is tested on synthetic profiles (including NVFP4-on-Ampere rejection and disk-tier speed ordering), and HTTP probes use local stub servers. `ktx/tests/test_extras.py` adds coverage for the 2.1 features: `benchstore.parse_bench_output` (JSON / markdown / CSV) and planner measured overrides, `diskbench.measure` on a temp folder, `roles.find_mmproj_for_plan`, server `build_command` flags / `diagnose_failure` / saved API keys / free-RAM clean, `pull` against a local Hugging Face API stub (tree listing, Range resume, SHA-256 mismatch, tokens, presets, explicit `--file`), `store` verify / dedupe / gc / space, `run` payload + `post_chat` and the `ktx run` CLI against a stub, `report` escaping, `doctor._check_disk_speed`, the new CLI arguments, and the deb / Arch / tarball builders. `ktx/tests/test_learn.py` adds coverage for the 2.2 self-learning harness: heuristic quality scoring and smart-rate windows, reflection JSON parsing + heuristic fallback, playbook versioning (teach / reinforce / forget / undo / revert / reset / train dry-run), skill budget + pruning, `finish_task` stats/journal/footer, config validation, the `ktx learn` CLI actions, the full `ktx run` pipeline against a local chat stub (plain draft → refined final with playbook injection → JSON reflection, draft kept when the rewrite scores lower, `--no-learn` / `--no-enhance` / `--no-reflect`, reflection failure fallback), and the report + dashboard `/api/learn` exposure.
 
-`test_doctor_*` isolates config with `KTX_HOME` and monkeypatches the probe, scanner and engine list. `test_extras.py` uses a `KTX_HOME`/`KTX_MODELS_DIR` fixture for the same reason, and `KTX_HF_ENDPOINT` to point `pull` at the stub.
+`test_doctor_*` isolates config with `KTX_HOME` and monkeypatches the probe, scanner and engine list. `test_extras.py` and `test_learn.py` use a `KTX_HOME`/`KTX_MODELS_DIR` fixture for the same reason, and `KTX_HF_ENDPOINT` to point `pull` at the stub.
 
-On the reference machine (Python 3.11.0, Windows) the full suite is 40 tests and takes ~13 s.
+On the reference machine (Python 3.11.0, Windows) the full suite is 57 tests and takes ~17 s.
 
 The upstream `tools/kinetrex/tests` are standalone scripts with their own requirements (`tests/requirements.txt`); they are not collected by the `ktx` suite.
 
@@ -183,18 +183,25 @@ ktx report --json --no-doctor --out /tmp/ktx-report.json
 ktx serve "<small model>" --dry-run --auth --parallel 2
 ktx serve "<small model>"          # wait for "ready", then in another shell:
 ktx ps
-ktx run "Say hello in five words" --max-tokens 32
+ktx run "Say hello in five words" --max-tokens 32    # learns after the task; dim before/after footer on stderr
+ktx learn status
+ktx learn diff                                 # before → after of the last learned change
+ktx learn history
+ktx learn teach "Give a short concrete example for abstract ideas." --tag examples
+ktx learn undo                                 # revert the last change anytime
+ktx learn train --dry-run                      # merge/prune preview (offline)
+ktx run "Say hello in five words" --no-learn   # plain call, nothing scored or recorded
 curl http://127.0.0.1:8080/health
 ktx stop
-ktx dashboard                      # open http://127.0.0.1:8095/
+ktx dashboard                      # open http://127.0.0.1:8095/ (also GET /api/learn)
 ```
 
 On Linux, also check the packages built by `packaging/linux/build-packages.sh`:
 
 ```bash
-sudo apt install ./dist/packages/ktx_2.1.0-1_amd64.deb    # Debian/Ubuntu
-sudo pacman -U dist/packages/ktx-2.1.0-1-x86_64.pkg.tar.zst   # Arch
-sudo dnf install ./dist/packages/ktx-2.1.0-1.x86_64.rpm        # Fedora/RHEL
+sudo apt install ./dist/packages/ktx_2.2.0-1_amd64.deb    # Debian/Ubuntu
+sudo pacman -U dist/packages/ktx-2.2.0-1-x86_64.pkg.tar.zst   # Arch
+sudo dnf install ./dist/packages/ktx-2.2.0-1.x86_64.rpm        # Fedora/RHEL
 ktx version && man ktx
 systemctl --user enable --now kinetrex-super.service && systemctl --user status kinetrex-super.service
 ```

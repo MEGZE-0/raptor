@@ -34,6 +34,15 @@ DEFAULTS: dict[str, Any] = {
     "ram": {"reserve_mib": 2560, "allow": []},
     "ui": {"mode": "auto"},
     "image": {"max_side": 768, "reader": "auto"},  # upstream chat image reader (ocr | vision | auto)
+    "learn": {                # self-learning harness (ktx run / ktx learn)
+        "enabled": True,      # learn after each ktx run task
+        "inject": True,       # put learned skills into the system prompt
+        "enhance": True,      # draft → refined final answer (higher-scoring one wins)
+        "reflect": True,      # ask the model for one lesson after each task
+        "max_skills": 24,
+        "max_prompt_chars": 1400,
+        "rate_window": 20,    # rolling window for the "smart rate"
+    },
 }
 
 KV_CHOICES = ("f16", "q8", "lowloss", "q4")
@@ -94,6 +103,20 @@ class Config:
         if not isinstance(d.get("image"), dict):
             self.warnings.append("image: expected an object, using defaults")
             d["image"] = copy.deepcopy(DEFAULTS["image"])
+        if not isinstance(d.get("learn"), dict):
+            self.warnings.append("learn: expected an object, using defaults")
+            d["learn"] = copy.deepcopy(DEFAULTS["learn"])
+        else:
+            lc = d["learn"]
+            for key in ("enabled", "inject", "enhance", "reflect"):
+                if not isinstance(lc.get(key), bool):
+                    self.warnings.append(f"learn.{key}: expected true/false, using {DEFAULTS['learn'][key]}")
+                    lc[key] = DEFAULTS["learn"][key]
+            for key, lo, hi in (("max_skills", 1, 200), ("max_prompt_chars", 200, 8000), ("rate_window", 3, 200)):
+                v = lc.get(key)
+                if not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi):
+                    self.warnings.append(f"learn.{key}: expected an integer {lo}..{hi}, using {DEFAULTS['learn'][key]}")
+                    lc[key] = DEFAULTS["learn"][key]
 
     def __getitem__(self, key: str) -> Any:
         return self.data.get(key)

@@ -1,7 +1,7 @@
 # fish completion for ktx (KineT-rex Super) — install as
 # /usr/share/fish/vendor_completions.d/ktx.fish.
 
-set -l ktx_cmds home models fit doctor ram serve stop ps chat dashboard engines bench qualify pull run verify dedupe gc space report config atlas version
+set -l ktx_cmds home models fit doctor ram serve stop ps chat dashboard engines bench qualify pull run learn verify dedupe gc space report config atlas version
 
 complete -c ktx -f
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "home" -d "Overview of hardware, models and quick commands"
@@ -19,6 +19,7 @@ complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "bench" -d "Me
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "qualify" -d "Measure a model and persist the result for the planner"
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "pull" -d "Download a preset or Hugging Face GGUF"
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "run" -d "One-shot prompt"
+complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "learn" -d "Self-learning harness (status, diff, history, teach, undo/revert)"
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "verify" -d "Verify model files and manifests"
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "dedupe" -d "Hardlink byte-identical model files"
 complete -c ktx -n "not __fish_seen_subcommand_from $ktx_cmds" -a "gc" -d "Clean stale downloads, temp files and logs"
@@ -43,6 +44,20 @@ complete -c ktx -n "__fish_seen_subcommand_from doctor" -l json -d "JSON output"
 complete -c ktx -n "__fish_seen_subcommand_from run" -l max-tokens -r -d "Max tokens"
 complete -c ktx -n "__fish_seen_subcommand_from run" -l think -d "Allow reasoning tokens"
 complete -c ktx -n "__fish_seen_subcommand_from run" -l json -d "JSON output"
+complete -c ktx -n "__fish_seen_subcommand_from run" -l no-learn -d "Disable learning for this task"
+complete -c ktx -n "__fish_seen_subcommand_from run" -l enhance -d "Force draft then refined final"
+complete -c ktx -n "__fish_seen_subcommand_from run" -l no-enhance -d "Skip the rewrite pass"
+complete -c ktx -n "__fish_seen_subcommand_from run" -l no-reflect -d "Skip the reflection call"
+complete -c ktx -n "__fish_seen_subcommand_from run" -l explain -d "Show extra learning detail"
+complete -c ktx -n "__fish_seen_subcommand_from learn; and not __fish_seen_subcommand_from status explain history log show diff skills teach forget undo revert reset train enable disable" -a "status explain history log show diff skills teach forget undo revert reset train enable disable" -d "Learn action"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l json -d "JSON output"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l name -r -d "Skill name (teach)"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l tag -r -d "Skill tag (teach)"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l confidence -r -d "Confidence 0-1 (teach)"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l from -r -d "diff: before version"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l to -r -d "diff: after version"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l yes -d "Confirm reset"
+complete -c ktx -n "__fish_seen_subcommand_from learn" -l dry-run -d "Preview train without saving"
 complete -c ktx -n "__fish_seen_subcommand_from bench; or __fish_seen_subcommand_from qualify" -l dry-run -d "Print command only"
 complete -c ktx -n "__fish_seen_subcommand_from dedupe" -l apply -d "Apply hardlinks"
 complete -c ktx -n "__fish_seen_subcommand_from gc" -l apply -d "Delete candidates"

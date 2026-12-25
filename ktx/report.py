@@ -32,6 +32,20 @@ footer{margin-top:34px;color:var(--dim);font-size:11px}
 """
 
 
+def _learning_summary(cfg: Any) -> dict[str, Any]:
+    """Compact self-learning playbook status for the report (best effort)."""
+    try:
+        from . import learn
+        st = learn.status_dict(cfg)
+        lc = st.get("config") or {}
+        return {"version": st.get("version"), "skills": st.get("skill_count"), "tasks": st.get("tasks"),
+                "learned": st.get("learned"), "smart_rate": st.get("smart_rate"),
+                "baseline": st.get("baseline"), "gain": st.get("gain"),
+                "enabled": bool(lc.get("enabled", True)), "revert": "ktx learn undo"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
 def build_report(cfg: Config, profile: Any = None, models: list[Any] | None = None,
                  ctx: int | None = None, kv: str | None = None, with_doctor: bool = True,
                  quick: bool = True) -> dict[str, Any]:
@@ -78,6 +92,7 @@ def build_report(cfg: Config, profile: Any = None, models: list[Any] | None = No
         "server": srv.status(),
         "benchmarks": benchstore.load_benchmarks(),
         "disk_probe": diskbench.load_probe() or None,
+        "learning": _learning_summary(cfg),
     }
     if with_doctor:
         try:
@@ -160,6 +175,18 @@ def render_html(rep: dict[str, Any]) -> str:
                       f"random 2 MiB {probe.get('rand_mbs', '?')} MB/s · method {probe.get('method', '?')} · {probe.get('when', '')}") + "</p>")
     srv = rep.get("server") or {}
     srv_line = ("running: " + str(srv.get("model")) + " on " + str(srv.get("url"))) if srv.get("running") else "stopped"
+    ln = rep.get("learning") or {}
+    learn_html = ""
+    if ln and not ln.get("error"):
+        rate = ln.get("smart_rate")
+        base = ln.get("baseline")
+        gain = ln.get("gain")
+        learn_html = ("<h2>Self-learning playbook</h2><p class='sub'>" + _e(
+            f"v{ln.get('version', 0)} · {ln.get('skills', 0)} skills · {ln.get('tasks', 0)} tasks · "
+            f"smart rate {f'{rate:.1f}' if isinstance(rate, (int, float)) else '—'} / 100 · "
+            f"baseline {f'{base:.1f}' if isinstance(base, (int, float)) else '—'} · "
+            f"gain {f'{gain:+.1f}' if isinstance(gain, (int, float)) else '—'} · "
+            f"before/after: ktx learn diff · revert: ktx learn undo") + "</p>")
 
     return ("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>KineT-rex Super report · {_e(hw.get('host'))}</title><style>{_CSS}</style></head><body><main>"
@@ -168,7 +195,7 @@ def render_html(rep: dict[str, Any]) -> str:
             f"<div class='cards'>{card_html}</div>"
             f"<h2>Models &amp; placement (ctx {_e((rep.get('settings') or {}).get('ctx'))} · KV {_e((rep.get('settings') or {}).get('kv'))})</h2>"
             "<p class='sub'>Speed values are analytical estimates unless marked measured (llama-bench via <code>ktx bench</code> / <code>ktx qualify</code>).</p>"
-            f"{model_table}{bench_html}{probe_html}{doctor_html}"
+            f"{model_table}{bench_html}{probe_html}{learn_html}{doctor_html}"
             "<footer>Generated offline by ktx — no external assets, fonts or scripts. Embedded KineT-rex TUI modules: Apache-2.0.</footer>"
             "</main></body></html>")
 

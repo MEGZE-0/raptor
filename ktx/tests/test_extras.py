@@ -881,7 +881,7 @@ def test_cli_pull_list_and_report_and_help(env_home, capsys):
     out = capsys.readouterr().out
     assert "qwen3-4b" in out and "nomic-embed" in out
     # version bump check
-    assert __version__ == "2.1.0"
+    assert __version__ == "2.2.0"
 
 
 # ---------------------------------------------------------------- Linux packaging builders

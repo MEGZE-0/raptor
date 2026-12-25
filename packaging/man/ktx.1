@@ -1,6 +1,6 @@
-.TH KTX 1 "2026-12-25" "ktx 2.1.0" "User Commands"
+.TH KTX 1 "2026-12-25" "ktx 2.2.0" "User Commands"
 .SH NAME
-ktx \- KineT-rex Super: local LLM cockpit (fit planner, RAM tools, doctor, server, chat, dashboard)
+ktx \- KineT-rex Super: local LLM cockpit (fit planner, RAM tools, doctor, server, chat, self-learning harness, dashboard)
 .SH SYNOPSIS
 .B ktx
 [\fICOMMAND\fR] [\fIOPTIONS\fR]
@@ -11,8 +11,9 @@ It probes the machine, plans where a model will run (GPU, hybrid, mmap or CPU),
 estimates or measures speed, starts and supervises
 .BR llama-server ,
 offers terminal chat through the Apache-2.0 KineT-rex TUI modules, a local
-web dashboard with a JSON API for MODEL-ATLAS.html, and disk/RAM maintenance
-tools.
+web dashboard with a JSON API for MODEL-ATLAS.html, disk/RAM maintenance
+tools and a self-learning harness that scores answers, learns reusable lessons
+into a versioned prompt playbook and shows before/after changes.
 .PP
 Run
 .B ktx
@@ -69,14 +70,33 @@ if needed). Options: \fB\-\-ctx\fR, \fB\-\-kv\fR, \fB\-\-attach\fR [PORT],
 \fB\-\-no\-vision\fR, \fB\-\-no\-free\-ram\fR.
 .TP
 .BR run " " \fIprompt...\fR " [" \fIoptions\fR "]"
-One-shot prompt. Starts the planned server if none is running, sends one
-/v1/chat/completions request and prints the answer. Reasoning tags are
-disabled and stripped unless \fB\-\-think\fR is passed.
+One-shot prompt. Starts the planned server if none is running, sends the
+prompt, and prints the answer. Reasoning tags are
+disabled and stripped unless \fB\-\-think\fR is passed. With the self-learning
+harness enabled (default) the answer is scored, a stronger final answer is
+written from a plain draft with the learned playbook (the higher-scoring one is
+kept), one reusable lesson is extracted from the local model, and a before/after
+footer with the smart rate and an undo hint is printed on stderr.
 Options: \fB\-\-model\fR, \fB\-\-max\-tokens\fR N, \fB\-\-temperature\fR X,
 \fB\-\-system\fR TEXT, \fB\-\-think\fR, \fB\-\-attach\fR IMAGE,
 \fB\-\-attach\-server\fR PORT, \fB\-\-api\-key\fR KEY, \fB\-\-no\-start\fR,
 \fB\-\-auto\-stop\fR, \fB\-\-no\-free\-ram\fR, \fB\-\-timeout\fR S,
-\fB\-\-json\fR.
+\fB\-\-json\fR, \fB\-\-no\-learn\fR, \fB\-\-enhance\fR, \fB\-\-no\-enhance\fR,
+\fB\-\-no\-reflect\fR, \fB\-\-explain\fR.
+.TP
+.BR learn " [" status | explain | history | show | diff | skills | teach | forget | undo | revert | reset | train | enable | disable "] [" \fIarg\fR "] [" \fIoptions\fR "]"
+Self-learning harness control. No model weights are trained: learning is a
+scored task journal plus a versioned prompt playbook.
+\fBstatus\fR shows the active playbook version, smart rate (rolling mean answer
+quality), switches and files; \fBexplain\fR summarizes what it does;
+\fBhistory\fR lists every version with its change; \fBshow\fR/\fBdiff\fR inspect
+a version or the before/after skill diff; \fBskills\fR lists learned skills;
+\fBteach\fR adds a lesson (\fB\-\-name\fR, \fB\-\-tag\fR, \fB\-\-confidence\fR);
+\fBforget\fR removes a skill; \fBundo\fR returns to the state before the last
+change; \fBrevert\fR N restores an earlier version; \fBreset\fR \fB\-\-yes\fR
+clears all skills; \fBtrain\fR merges near-duplicates and prunes weak skills
+(\fB\-\-dry\-run\fR previews); \fBenable\fR/\fBdisable\fR toggle learning.
+All actions accept \fB\-\-json\fR.
 .TP
 .BR pull " [" \fIpreset" | "owner/repo\fR "] [" \fIoptions\fR "]"
 Download a curated preset or GGUF files from Hugging Face. Downloads resume
@@ -112,7 +132,8 @@ Same as bench, framed as qualifying a model for the planner.
 .TP
 .BR report " [" \fB\-\-out\fR " PATH] [" \fB\-\-json\fR "] [" \fB\-\-no\-doctor\fR "] [" \fB\-\-full\fR "] [" \fB\-\-open\fR "]"
 Write a self-contained HTML (or JSON) report: hardware, every model with plan
-and speed provenance, measured benchmarks, disk probe and doctor findings.
+and speed provenance, measured benchmarks, disk probe, doctor findings and the
+self-learning playbook summary.
 .TP
 .BR dashboard " [" \fB\-\-port\fR " N] [" \fB\-\-host\fR " H]"
 Serve the local web console and JSON API (default 127.0.0.1:8095).
@@ -147,6 +168,15 @@ State of the managed llama-server.
 .TP
 .I ~/.kinetrex-super/logs/
 Server logs.
+.TP
+.I ~/.kinetrex-super/learn/playbook.json
+Active learned prompt playbook (skills, version, smart-rate stats).
+.TP
+.I ~/.kinetrex-super/learn/tasks.jsonl
+Append-only task journal (prompt, answer, draft, quality signals, lesson).
+.TP
+.I ~/.kinetrex-super/learn/history/
+Snapshot of every playbook version (\fBNNNN.json\fR) for diff/undo/revert.
 .SH ENVIRONMENT
 .TP
 .B KTX_HOME
@@ -185,6 +215,18 @@ Download a curated preset.
 .TP
 .B ktx qualify qwen3-8b
 Measure real speed and feed it to the planner.
+.TP
+.B ktx learn status
+Show the learned playbook version, smart rate and switches.
+.TP
+.B ktx learn diff
+Show what the last learned change added or removed (before → after).
+.TP
+.B ktx learn undo
+Revert the most recent playbook change at any time.
+.TP
+.B ktx run "Explain MoE routing" --no-learn
+One-shot prompt without scoring, enhancement, reflection or recording.
 .SH SEE ALSO
 llama-server(1), llama-bench(1)
 .SH LICENSE

@@ -2,6 +2,30 @@
 
 All notable changes to the KineT-rex Super (`ktx`) layer are listed here. Upstream KineT-rex changes come from [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.2.0 — 2026-12-25
+
+Self-learning harness (`ktx learn`) on top of 2.1.0: every `ktx run` task is scored, optionally rewritten into a stronger final answer, reflected on for one reusable lesson, stored in a versioned prompt playbook and fed back into later prompts — with before/after output and one-command revert. No model weights are trained and upstream `tools/kinetrex/` stays unmodified.
+
+### Added
+
+- **`ktx/learn.py`** — stdlib-only harness:
+  - `score_answer(text, prompt, finish_reason)` heuristic quality 0–100 with transparent signals (coverage/presence 30, structure 15, lexical diversity 15, prompt-keyword relevance 20, directness/non-refusal 20; penalties for truncation, repeated sentences, word loops, prompt echoing, abrupt end). CJK-aware tokens.
+  - Versioned playbook (`learn/playbook.json` + `learn/history/NNNN.json` for every version): skills with `id`, `name`, `instruction`, `tags`, `confidence`, `source`, `hits`, `uses`.
+  - `add_skill` / `teach` (reinforce a similar skill at Jaccard ≥ 0.7 or same name, else add; prune weakest above `max_skills`, never the lesson just learned), `forget`, `undo`, `revert <version>`, `reset`, `train` (offline merge of near-duplicates / prune / refresh stats, `--dry-run`), `diff_skills` before/after, `history_list`.
+  - Reflection: `ask_reflection` posts a strict-JSON critique prompt through `run.post_chat`; `parse_reflection` handles fenced or prose-wrapped JSON and `keep:false`; `heuristic_lesson` derives a deterministic lesson from poor quality signals when the model returns no JSON or the call fails.
+  - Injection/enhancement: `select_skills` / `system_for` / `refine_system` append a `## Learned playbook (vN)` block (and polish directive for the rewrite) inside `learn.max_prompt_chars` / `learn.max_skills`; `finish_task` records the task, updates hits/uses and the rolling smart rate (window `learn.rate_window`, baseline = first five tasks), and commits a new version only when a skill is added.
+- **`ktx run`** now learns by default: plain draft ("before") → refined final ("after", playbook-injected, lower temperature, higher score wins; `kept_draft` if the rewrite is worse) → reflection lesson → playbook update → journal. Prints a dim footer (`ktx learn · quality 58.0 → 74.0 (+16.0) · smart rate 61.2 → 63.5 (+2.3) · playbook v2 → v3 (+1 skill: …) · undo: ktx learn undo`); `--json` gains a `learning` object (`before`, `after`, `quality`, `lesson`, `change`, `task`, `revert`). New flags: `--no-learn`, `--enhance` / `--no-enhance`, `--no-reflect`, `--explain`. Reflection runs before a `--auto-stop` server is stopped; a reflection failure never fails the run.
+- **`ktx learn`** CLI (`status`, `explain`, `history`/`log`, `show [V]`, `diff [FROM [TO]]` / `--from`/`--to`, `skills`, `teach TEXT [--name] [--tag] [--confidence]`, `forget SKILL`, `undo`, `revert V`, `reset --yes`, `train [--dry-run]`, `enable`, `disable`; all with `--json`).
+- **Config `learn` block** (validated with warnings): `enabled`, `inject`, `enhance`, `reflect` (all true), `max_skills` 24 (1–200), `max_prompt_chars` 1400 (200–8000), `rate_window` 20 (3–200).
+- **Report + dashboard**: `report.build_report` adds a `learning` summary and the HTML report a "Self-learning playbook" line; `GET /api/learn` on `ktx dashboard` returns `learn.status_dict`.
+- **Tests**: `ktx/tests/test_learn.py` (16 tests) — scorer, smart-rate window, reflection parsing + heuristic, playbook lifecycle (teach/reinforce/forget/undo/revert/reset/history), budget/pruning, train merge + dry-run, `finish_task`, config validation, `ktx run` end-to-end against a local chat stub (draft → refine → reflect, injection on the next task, footer, undo), draft kept when the rewrite is worse, `--no-learn` / `--no-enhance` / `--no-reflect` / disabled config, reflection failure fallback, `ktx learn` CLI actions, report + `/api/learn`. Full suite: **57 passed** (~17 s).
+
+### Changed
+
+- Version bumped to **2.2.0** (`ktx/__init__.py`, `pyproject.toml`, `KTX_README.md`, `README.md`, `docs/BUILD.md`, man page, PKGBUILD/.SRCINFO, RPM spec, mkpkg example).
+- Man page (`packaging/man/ktx.1`) and bash/zsh/fish completions document `ktx learn` and the new `run` flags.
+- `README.md` fork note and `KTX_README.md` (new "Self-learning harness" section, command table row, config keys, `/api/learn`, limitations, honest note that no weights are trained).
+
 ## 2.1.0 — 2026-12-25
 
 Parity with upstream KineT-rex's user-facing workflows (serve/chat flags, model pull + presets, `--jinja`, auto `mmproj`, API-key auth) plus measured tooling and Linux packaging. Upstream `tools/kinetrex/` is still unmodified.

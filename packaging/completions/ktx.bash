@@ -4,7 +4,7 @@ _ktx() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="home models ls list fit doctor ram serve stop ps chat c dashboard web dash engines bench qualify pull run verify dedupe gc space report config cfg atlas version service"
+    local cmds="home models ls list fit doctor ram serve stop ps chat c dashboard web dash engines bench qualify pull run learn verify dedupe gc space report config cfg atlas version service"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds --version --help" -- "$cur") )
@@ -21,7 +21,14 @@ _ktx() {
             COMPREPLY=( $(compgen -W "--ctx --kv --attach --api-key --auto-stop --no-free-ram --plain --no-anim --inline --no-mouse --session --show-thinking --hide-thinking --offline --no-search --no-save --deep --vision --no-vision" -- "$cur") )
             ;;
         run)
-            COMPREPLY=( $(compgen -W "--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-free-ram --timeout --json" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-free-ram --timeout --json --no-learn --enhance --no-enhance --no-reflect --explain" -- "$cur") )
+            ;;
+        learn)
+            if [[ $COMP_CWORD -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "status explain history log show diff skills teach forget undo revert reset train enable disable" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--json --name --tag --confidence --from --to --yes --dry-run" -- "$cur") )
+            fi
             ;;
         pull)
             COMPREPLY=( $(compgen -W "qwen2.5-0.5b qwen3-0.6b qwen3-4b qwen3-8b qwen2.5-vl-3b nomic-embed qwen3-coder-30b gpt-oss-20b devstral-small --list --dest --file --include --revision --token --dry-run --no-verify --no-resume --force --json" -- "$cur") )

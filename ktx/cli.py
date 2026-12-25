@@ -897,6 +897,7 @@ def cmd_run(args, cfg: Config) -> int:
     """One-shot prompt: start the planned server if needed, ask once, print the answer."""
     from . import server as srv, run as runner
     from .roles import find_mmproj_for_plan
+    m = None
     prompt = " ".join(args.prompt or []).strip()
     if not prompt and not sys.stdin.isatty():
         prompt = sys.stdin.read().strip()
@@ -967,11 +968,114 @@ def cmd_run(args, cfg: Config) -> int:
             api_key = st_new.get("api_key") or api_key
             model_name = m.name
         url = f"http://{host}:{port}"
-    payload = runner.build_payload(prompt, system=getattr(args, "system", None),
-                                   max_tokens=int(args.max_tokens), temperature=float(args.temperature),
-                                   think=bool(getattr(args, "think", False)), images=images, model=model_name)
+    lcfg = _learn_cfg(cfg)
+    learn_on = bool(lcfg.get("enabled", True)) and not getattr(args, "no_learn", False)
+    learn_info: dict[str, Any] | None = None
+    max_tokens = int(args.max_tokens)
+    temperature = float(args.temperature)
+    think = bool(getattr(args, "think", False))
+    base_system = getattr(args, "system", None)
     try:
-        res = runner.post_chat(url, payload, api_key=api_key, timeout=float(args.timeout))
+        if learn_on:
+            from . import learn as lrn
+            pb = lrn.load_playbook()
+            window = int(lcfg.get("rate_window") or 20)
+            max_skills = int(lcfg.get("max_skills") or 24)
+            max_chars = int(lcfg.get("max_prompt_chars") or 1400)
+            inject_on = bool(lcfg.get("inject", True))
+            selected: list[dict[str, Any]] = []
+            wish_enhance = bool(lcfg.get("enhance", True)) and not getattr(args, "no_enhance", False)
+            if getattr(args, "enhance", False):
+                wish_enhance = True
+            enhance_tried = bool(wish_enhance and (prompt.strip() or images))
+            draft_text = ""
+            draft_res: dict[str, Any] | None = None
+            draft_q: dict[str, Any] | None = None
+            enhance_used = False
+            kept_draft = False
+            res: dict[str, Any]
+            if enhance_tried:
+                # "before": a plain draft using only the user's own system prompt
+                draft_payload = runner.build_payload(prompt, system=base_system, max_tokens=max_tokens,
+                                                     temperature=temperature, think=think, images=images,
+                                                     model=model_name)
+                draft_res = runner.post_chat(url, draft_payload, api_key=api_key, timeout=float(args.timeout))
+                draft_text = draft_res.get("content") or draft_res.get("reasoning") or ""
+                draft_q = lrn.score_answer(draft_text, prompt, draft_res.get("finish_reason"))
+                res = draft_res
+                if draft_text.strip():
+                    # "after": a polished final answer written with the learned playbook
+                    refine_pb = pb if inject_on else {"version": pb.get("version") or 0, "skills": []}
+                    refine_sys, selected = lrn.refine_system(base_system, refine_pb, max_skills, max_chars)
+                    refine_payload = runner.build_payload(
+                        lrn.refine_prompt(prompt, draft_text), system=refine_sys, max_tokens=max_tokens,
+                        temperature=min(temperature, 0.5), think=think, model=model_name)
+                    cand_res = runner.post_chat(url, refine_payload, api_key=api_key, timeout=float(args.timeout))
+                    cand_text = cand_res.get("content") or cand_res.get("reasoning") or ""
+                    if cand_text.strip():
+                        cand_q = lrn.score_answer(cand_text, prompt, cand_res.get("finish_reason"))
+                        enhance_used = True
+                        if cand_q["score"] + 0.05 < draft_q["score"]:
+                            kept_draft = True
+                            res = draft_res
+                        else:
+                            res = cand_res
+                    else:
+                        kept_draft = True
+                        res = draft_res
+            else:
+                if inject_on and pb.get("skills"):
+                    sys_text, selected = lrn.system_for(base_system, pb, max_skills, max_chars)
+                else:
+                    sys_text = base_system
+                payload = runner.build_payload(prompt, system=sys_text, max_tokens=max_tokens,
+                                               temperature=temperature, think=think, images=images,
+                                               model=model_name)
+                res = runner.post_chat(url, payload, api_key=api_key, timeout=float(args.timeout))
+
+            final_text = res.get("content") or res.get("reasoning") or ""
+            final_q = lrn.score_answer(final_text, prompt, res.get("finish_reason"))
+            lesson: dict[str, Any] | None = None
+            lesson_source = ""
+            reflect_error: str | None = None
+            if bool(lcfg.get("reflect", True)) and not getattr(args, "no_reflect", False):
+                try:
+                    rev = lrn.ask_reflection(
+                        lambda payload: runner.post_chat(url, payload, api_key=api_key,
+                                                         timeout=min(180.0, max(10.0, float(args.timeout)))),
+                        prompt, final_text, final_q, model=model_name, max_tokens=180)
+                    if rev is None:
+                        lesson = lrn.heuristic_lesson(final_q)
+                        lesson_source = "heuristic" if lesson else ""
+                    elif rev.get("keep") is False:
+                        lesson = None  # the model judged the answer already good
+                    else:
+                        lesson = rev
+                        lesson_source = "reflect"
+                except Exception as ex:  # noqa: BLE001
+                    reflect_error = f"{type(ex).__name__}: {ex}"
+                    lesson = lrn.heuristic_lesson(final_q)
+                    lesson_source = "heuristic" if lesson else ""
+            enhance_obj = None
+            draft_obj = None
+            if enhance_tried:
+                enhance_obj = {"attempted": True, "used": enhance_used, "kept_draft": kept_draft,
+                               "draft_quality": draft_q["score"] if draft_q else None,
+                               "final_quality": final_q["score"]}
+                if draft_text:
+                    draft_obj = {"text": draft_text[:8000], "quality": draft_q,
+                                 "finish_reason": draft_res.get("finish_reason") if draft_res else None}
+            learn_info = lrn.finish_task(
+                prompt, final_text, model=model_name, model_id=(m.id if m is not None else ""),
+                quality=final_q, finish_reason=res.get("finish_reason"), usage=res.get("usage"),
+                timings=res.get("timings"), draft=draft_obj, enhance=enhance_obj,
+                injected=[s["id"] for s in selected], lesson=lesson, lesson_source=lesson_source,
+                reflect_error=reflect_error, window=window, max_skills=max_skills)
+        else:
+            payload = runner.build_payload(prompt, system=base_system, max_tokens=max_tokens,
+                                           temperature=temperature, think=think, images=images,
+                                           model=model_name)
+            res = runner.post_chat(url, payload, api_key=api_key, timeout=float(args.timeout))
     except Exception as ex:  # noqa: BLE001
         _out(paint(f"request failed: {ex}", "red"))
         return 1
@@ -981,6 +1085,8 @@ def cmd_run(args, cfg: Config) -> int:
     if args.json:
         out = {k: v for k, v in res.items() if k != "response"}
         out["ok"] = True
+        if learn_info is not None:
+            out["learning"] = learn_info
         _jprint(out)
     else:
         text = res.get("content") or ""
@@ -990,6 +1096,10 @@ def cmd_run(args, cfg: Config) -> int:
             _out(res["reasoning"])
         if res.get("finish_reason") == "length":
             print(paint("(truncated at max_tokens; raise --max-tokens)", "yellow"), file=sys.stderr)
+        if learn_info is not None:
+            from . import learn as lrn
+            print(paint(lrn.footer_text(learn_info, explain=bool(getattr(args, "explain", False))), "dim"),
+                  file=sys.stderr)
     return 0
 
 
@@ -1245,6 +1355,195 @@ def cmd_bench(args, cfg: Config) -> int:
     return _run_bench(args, cfg, qualify=False)
 
 
+# ---------------------------------------------------------------- self-learning (ktx learn)
+
+def _learn_cfg(cfg: Config) -> dict[str, Any]:
+    lc = cfg.get("learn")
+    out = dict(DEFAULTS["learn"])
+    if isinstance(lc, dict):
+        out.update(lc)
+    return out
+
+
+def cmd_learn(args, cfg: Config) -> int:
+    """Self-learning harness: status, history, before/after diffs, teach, undo/revert, train."""
+    from . import learn as lrn
+    action = (getattr(args, "action", None) or "status").lower()
+    if action == "log":
+        action = "history"
+    if action == "status":
+        st = lrn.status_dict(cfg)
+        if args.json:
+            _jprint(st)
+        else:
+            _out(lrn.status_text(st))
+        return 0
+    if action == "explain":
+        ex = lrn.explain()
+        if args.json:
+            _jprint(ex)
+        else:
+            _out(lrn.explain_text(ex))
+        return 0
+    if action in ("enable", "disable"):
+        lc = _learn_cfg(cfg)
+        lc["enabled"] = (action == "enable")
+        cfg.data["learn"] = lc
+        cfg2 = Config(cfg.data)
+        cfg2.save()
+        if args.json:
+            _jprint({"enabled": lc["enabled"], "config": cfg2.data.get("learn")})
+        else:
+            _out(paint(f"ktx learn {'enabled' if lc['enabled'] else 'disabled'}",
+                       "green" if lc["enabled"] else "yellow"))
+        return 0
+    if action == "history":
+        items = lrn.history_list()
+        if args.json:
+            _jprint(items)
+        else:
+            _out(lrn.history_text(items))
+        return 0
+    if action == "skills":
+        pb = lrn.load_playbook()
+        if args.json:
+            _jprint({"version": pb["version"], "skills": pb["skills"]})
+        else:
+            _out(lrn.skills_text(pb))
+        return 0
+    if action == "show":
+        raw = str(args.arg or "").strip()
+        if raw and not raw.isdigit():
+            _out(paint("usage: ktx learn show [VERSION]", "yellow"))
+            return 2
+        pb = lrn.load_playbook()
+        v = int(raw) if raw else int(pb["version"])
+        snap = lrn.load_version(v)
+        if snap is None:
+            _out(paint(f"version {v} not found (see ktx learn history)", "red"))
+            return 1
+        if args.json:
+            _jprint(snap)
+        else:
+            _out(lrn.version_text(snap))
+        return 0
+    if action == "diff":
+        from_v, to_v = args.from_version, args.to_version
+        pos = [str(x) for x in ([args.arg] + list(args.rest or [])) if x not in (None, "")]
+        try:
+            if pos:
+                from_v = int(pos[0])
+                if len(pos) > 1:
+                    to_v = int(pos[1])
+        except (TypeError, ValueError):
+            _out(paint("usage: ktx learn diff [FROM [TO]]  (versions are integers)", "yellow"))
+            return 2
+        pb = lrn.load_playbook()
+        if to_v is None:
+            to_v = int(pb["version"])
+        if from_v is None:
+            from_v = int(pb["prev"]) if pb.get("prev") is not None else 0
+        a = lrn.load_version(int(from_v))
+        b = lrn.load_version(int(to_v))
+        if a is None or b is None:
+            _out(paint(f"version not found ({from_v} / {to_v}) — see ktx learn history", "red"))
+            return 1
+        d = lrn.diff_skills(a["skills"], b["skills"])
+        if args.json:
+            _jprint({"from": int(from_v), "to": int(to_v), "before": len(a["skills"]),
+                     "after": len(b["skills"]), **d})
+        else:
+            _out(lrn.diff_text(int(from_v), int(to_v), d))
+        return 0
+    if action == "teach":
+        text = " ".join([str(args.arg or "")] + [str(x) for x in (args.rest or [])]).strip()
+        if not text:
+            _out(paint("usage: ktx learn teach \"<lesson instruction>\" [--name NAME] [--tag TAG]", "yellow"))
+            return 2
+        pb = lrn.ensure_initial()
+        v0 = int(pb["version"])
+        pb2, change = lrn.teach(pb, text, name=args.name, tags=args.tag, confidence=float(args.confidence))
+        if change is None:
+            _out(paint("lesson too short (needs at least 6 characters)", "yellow"))
+            return 2
+        if args.json:
+            _jprint({"before": v0, "after": pb2["version"], "change": change, "skills": len(pb2["skills"])})
+        else:
+            _out(lrn.change_report(v0, pb2["version"], change))
+        return 0
+    if action == "forget":
+        key = " ".join([str(args.arg or "")] + [str(x) for x in (args.rest or [])]).strip()
+        if not key:
+            _out(paint("usage: ktx learn forget <skill-name|id>", "yellow"))
+            return 2
+        pb = lrn.ensure_initial()
+        v0 = int(pb["version"])
+        pb2, change = lrn.forget(pb, key)
+        if change is None:
+            _out(paint(f"no skill matches: {key}", "red"))
+            return 1
+        if args.json:
+            _jprint({"before": v0, "after": pb2["version"], "change": change})
+        else:
+            _out(lrn.change_report(v0, pb2["version"], change))
+        return 0
+    if action == "undo":
+        pb = lrn.ensure_initial()
+        v0 = int(pb["version"])
+        new, diff = lrn.undo(pb)
+        if new is None:
+            _out(paint("nothing to undo — this is the first playbook state", "yellow"))
+            return 1
+        if args.json:
+            _jprint({"before": v0, "after": new["version"], "diff": diff, "skills": new["skills"]})
+        else:
+            _out(lrn.change_report(v0, new["version"], diff))
+        return 0
+    if action == "revert":
+        raw = str(args.arg or "").strip()
+        if not raw and args.from_version is not None:
+            raw = str(args.from_version)
+        if not raw.isdigit():
+            _out(paint("usage: ktx learn revert <version>   (versions: ktx learn history)", "yellow"))
+            return 2
+        pb = lrn.ensure_initial()
+        v0 = int(pb["version"])
+        try:
+            new, diff = lrn.revert(pb, int(raw))
+        except ValueError as ex:
+            _out(paint(str(ex), "red"))
+            return 1
+        if args.json:
+            _jprint({"before": v0, "after": new["version"], "diff": diff, "skills": new["skills"]})
+        else:
+            _out(lrn.change_report(v0, new["version"], diff))
+        return 0
+    if action == "reset":
+        if not args.yes:
+            _out(paint("refusing to reset without --yes (history is kept, so it can still be reverted)", "yellow"))
+            return 2
+        pb = lrn.ensure_initial()
+        v0 = int(pb["version"])
+        new, diff = lrn.reset(pb)
+        if args.json:
+            _jprint({"before": v0, "after": new["version"], "diff": diff})
+        else:
+            _out(lrn.change_report(v0, new["version"], diff))
+        return 0
+    if action == "train":
+        pb = lrn.ensure_initial()
+        lc = _learn_cfg(cfg)
+        out = lrn.train(pb, dry_run=bool(args.dry_run), window=int(lc.get("rate_window") or 20),
+                        max_skills=int(lc.get("max_skills") or 24))
+        if args.json:
+            _jprint(out)
+        else:
+            _out(lrn.train_text(out))
+        return 0
+    _out(paint(f"unknown learn action: {action}", "red"))
+    return 2
+
+
 # ---------------------------------------------------------------- parser
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1404,6 +1703,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-free-ram", dest="no_free_ram", action="store_true")
     p.add_argument("--timeout", type=float, default=600.0)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--no-learn", action="store_true",
+                   help="disable scoring, playbook injection, enhancement, reflection and recording for this task")
+    enh = p.add_mutually_exclusive_group()
+    enh.add_argument("--enhance", action="store_true", help="force the draft → refined final pass (even if learn.enhance=false)")
+    enh.add_argument("--no-enhance", action="store_true", help="skip the draft/refine pass for this task")
+    p.add_argument("--no-reflect", action="store_true", help="record the task but do not ask the model for a lesson")
+    p.add_argument("--explain", action="store_true", help="print extra learning detail on stderr")
+
+    p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert", cmd_learn)
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["status", "explain", "history", "log", "show", "diff", "skills", "teach", "forget",
+                            "undo", "revert", "reset", "train", "enable", "disable"])
+    p.add_argument("arg", nargs="?", help="version / skill / first words of a lesson (action dependent)")
+    p.add_argument("rest", nargs="*", help="extra words for `teach` / `forget` / `diff TO`")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--name", default=None, help="skill name for `teach` (default: derived from the lesson)")
+    p.add_argument("--tag", action="append", default=None, help="tag for `teach` (repeatable)")
+    p.add_argument("--confidence", type=float, default=0.9, help="confidence for `teach` (default 0.9)")
+    p.add_argument("--from", dest="from_version", type=int, default=None, help="diff: before version")
+    p.add_argument("--to", dest="to_version", type=int, default=None, help="diff: after version")
+    p.add_argument("--yes", action="store_true", help="confirm `reset`")
+    p.add_argument("--dry-run", action="store_true", help="`train`: show merges without saving")
 
     p = add("verify", "check model files and ktx-pull.json manifests", cmd_verify)
     p.add_argument("model", nargs="?")
@@ -1450,7 +1771,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     # allow `ktx <model>` shorthand: unknown first token that is not a command -> chat with it
     known = {"home", "h", "models", "ls", "list", "fit", "doctor", "ram", "serve", "stop", "ps", "chat", "c",
-             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "run", "verify", "dedupe",
+             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "run", "learn", "verify", "dedupe",
              "gc", "space", "report", "config", "cfg", "atlas", "version",
              "-h", "--help", "--version"}
     if argv and argv[0] not in known and not argv[0].startswith("-"):

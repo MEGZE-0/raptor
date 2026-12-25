@@ -58,6 +58,11 @@ jobs:
           "${{ matrix.exe }}" --version
           "${{ matrix.exe }}" doctor --quick --json > doctor.json || true
           python -c "import json;d=json.load(open('doctor.json',encoding='utf-8'));print('doctor findings:',len(d['findings']))"
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn status --json > learn.json
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn teach "Lead with the direct answer, then add detail." --json > /dev/null
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn diff --json > /dev/null
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn undo --json > /dev/null
+          python -c "import json;d=json.load(open('learn.json',encoding='utf-8'));print('learn version:',d['version'],'skills:',d['skill_count'])"
       - name: Build Linux packages (deb, Arch, rpm, tarball)
         if: runner.os == 'Linux'
         shell: bash

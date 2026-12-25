@@ -1,6 +1,6 @@
-# KineT-rex Super (`ktx`) 2.1.0
+# KineT-rex Super (`ktx`) 2.2.0
 
-A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog, self-learning harness and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
 The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, markdown/code renderer, RAM cleaner, search, console input) are kept intact and reused. Everything new lives in the `ktx/` package, which is pure Python (standard library only at runtime; `psutil` and `pillow` are optional extras and are bundled in the single-file builds).
 
@@ -22,6 +22,7 @@ The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, ma
 | Server lifecycle | `kinetrex serve` | `ktx serve / stop / ps` built from the plan, waits for `/health`, PID/state tracking, logs, `--auth` API keys (saved `serve.key`, rotation), `--parallel`, `--jinja`, `--mmproj`, `--embeddings`, automatic safe RAM clean before launch, failure diagnosis with flag-drop / GPU-layer / context retries |
 | Chat | full TUI | `ktx chat` reuses the upstream TUI against the managed server (plus `/exit`, `/help`, …), `--plain`, sessions, thinking toggles, offline search, attach mode; bare `ktx <model>` is shorthand |
 | One-shot prompts | — | `ktx run "prompt" [--attach image ...] [--json]`: starts the planned server if needed, sends one chat completion, strips thinking tags by default |
+| Self-learning harness | none | `ktx run` scores each answer (0–100), can rewrite a stronger final answer from a plain draft, extracts one reusable lesson from the local model, saves it as a skill in a versioned prompt playbook, injects the playbook into later prompts, prints before → after with a rolling "smart rate", and lets you `ktx learn undo` / `revert <version>` at any time. No model weights are trained |
 | Web UI | none in the open layer | `ktx dashboard`: local JSON API + `/console` control panel; serves `MODEL-ATLAS.html` at `/`; measured speeds in `/api/models` |
 | Reports | — | `ktx report`: self-contained offline HTML (or JSON) with hardware, settings, per-model plans, benchmarks, disk probe, doctor findings |
 | Model atlas | static HTML | `MODEL-ATLAS.html` gains an optional "KTX live" pill showing RAM/GPU/server and one-click RAM preview/clean + doctor, only when the dashboard answers; stays fully offline otherwise |
@@ -62,10 +63,10 @@ On a Linux build host with `dist/ktx` already built:
 ```bash
 bash packaging/linux/build-packages.sh
 # -> dist/packages/
-#    ktx_2.1.0-1_amd64.deb
-#    ktx-2.1.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
-#    ktx-2.1.0-1.x86_64.rpm             (when rpmbuild is installed)
-#    ktx-2.1.0-linux-x64.tar.gz         (portable)
+#    ktx_2.2.0-1_amd64.deb
+#    ktx-2.2.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
+#    ktx-2.2.0-1.x86_64.rpm             (when rpmbuild is installed)
+#    ktx-2.2.0-linux-x64.tar.gz         (portable)
 ```
 
 - `packaging/linux/mkpkg.py` builds the deb and Arch package with the Python standard library alone (pure-Python `ar` writer, control/data tarballs, `.PKGINFO`); it needs no `dpkg-deb`, `makepkg` or root.
@@ -102,7 +103,7 @@ Convenience installers that copy the built binary into your user profile:
 
 ```text
 $ ktx home
-  KINET-REX · SUPER  v2.1.0
+  KINET-REX · SUPER  v2.2.0
   Machine Windows 10 · AMD Ryzen 5 5600X 6-Core Processor (12 threads) · 15.9 GB RAM (7.2 GB free)
   GPU     NVIDIA GeForce RTX 3060 · 12.0 GB VRAM (10.8 GB free)
   Disk    USB-SSD · 51.2 GB free · J:\ai model from windwos\local-models
@@ -127,7 +128,10 @@ ktx ram clean --dry-run                  # preview, changes nothing
 ktx ram clean                            # safe trim of your own background apps
 ktx serve "Devstral Small 2507" --auth --parallel 2   # launch llama-server, wait for /health
 ktx ps                                   # state, URL, uptime, log path
-ktx run "Explain MoE routing in two sentences" --json   # one-shot prompt against the managed server
+ktx run "Explain MoE routing in two sentences" --json   # one-shot prompt against the managed server (learns + shows before/after)
+ktx learn status                          # learned playbook version, smart rate, switches
+ktx learn diff                            # before → after of the last learned change
+ktx learn undo                            # revert the last learned change anytime
 ktx chat                                 # terminal TUI against the managed server
 ktx dashboard                            # http://127.0.0.1:8095/  (atlas + /console + API)
 ktx report --open                        # self-contained HTML report of the machine
@@ -151,7 +155,8 @@ ktx stop
 | `ktx stop` | Stop the managed server (graceful, then kill process tree) |
 | `ktx ps [--json]` | Managed server state and health |
 | `ktx chat [model] [--ctx N] [--kv ...] [--attach [PORT]] [--api-key K] [--auto-stop] [--no-free-ram] [--plain] [--no-anim] [--inline] [--no-mouse] [--session NAME] [--show-thinking\|--hide-thinking] [--offline\|--no-search] [--no-save] [--deep] [--vision\|--no-vision] [--port P] [--host H]` (alias `ktx c`) | Start the server if needed, then open the upstream KineT-rex chat TUI. `--plain` disables the full-screen UI; `--attach` uses a running server (bare = saved state's host/port or config); `--auto-stop` stops the server when chat exits; `ktx <model>` is shorthand for `ktx chat <model>` |
-| `ktx run [prompt ...] [--model M] [--ctx N] [--kv ...] [--max-tokens N] [--temperature F] [--system S] [--think] [--attach IMAGE ...] [--attach-server PORT] [--api-key K] [--no-start] [--auto-stop] [--no-free-ram] [--timeout S] [--json]` | One-shot prompt. Uses the prompt arguments or stdin; starts the planned server when nothing healthy is running on the port (stopping a server that serves a different model first); thinking is disabled by default and any `` blocks are stripped from `content` (use `--think` to keep them and show `reasoning` separately); `--attach` sends images as data URIs (needs a vision model + mmproj); output can be JSON with `content`, `reasoning`, `usage`, `timings`. The server keeps running unless `--auto-stop` |
+| `ktx run [prompt ...] [--model M] [--ctx N] [--kv ...] [--max-tokens N] [--temperature F] [--system S] [--think] [--attach IMAGE ...] [--attach-server PORT] [--api-key K] [--no-start] [--auto-stop] [--no-free-ram] [--timeout S] [--json] [--no-learn] [--enhance\|--no-enhance] [--no-reflect] [--explain]` | One-shot prompt. Uses the prompt arguments or stdin; starts the planned server when nothing healthy is running on the port (stopping a server that serves a different model first); thinking is disabled by default and any think blocks are stripped from `content` (use `--think` to keep them and show `reasoning` separately); `--attach` sends images as data URIs (needs a vision model + mmproj); output can be JSON with `content`, `reasoning`, `usage`, `timings` and `learning` (when enabled). With learning on (default) each task is scored, optionally rewritten from a plain draft with the learned playbook (the higher-scoring answer is kept), one lesson is extracted, the playbook is updated and a dim before/after footer is printed on stderr. `--no-learn` disables everything for that call; `--no-enhance` skips the rewrite; `--no-reflect` records without asking for a lesson; `--explain` adds lesson detail. The server keeps running unless `--auto-stop` |
+| `ktx learn [status\|explain\|history\|log\|show V\|diff [FROM [TO]]\|skills\|teach TEXT\|forget SKILL\|undo\|revert V\|reset --yes\|train [--dry-run]\|enable\|disable] [--json]` | Self-learning harness control: inspect the versioned playbook and smart rate, see before/after diffs, add/reinforce (`teach`), remove (`forget`), undo the last change, revert any earlier version, reset, or consolidate skills offline (`train`). See [Self-learning harness](#self-learning-harness-ktx-learn) |
 | `ktx pull [name] [--list] [--dest DIR] [--file PATH ...] [--include GLOB ...] [--revision REF] [--token T] [--dry-run] [--no-verify] [--no-resume] [--force] [--json]` | Download a preset id (see `--list`) or any Hugging Face `owner/repo`; resumable, SHA-256 verified, writes `ktx-pull.json`. See [Model catalog and downloads](#model-catalog-and-downloads) |
 | `ktx verify [model] [--hash] [--json]` | Structural check of every model (or one): file/shard presence, GGUF header parse, safetensors header length/JSON, zero-byte files, `ktx-pull.json` size. `--hash` also computes whole-file SHA-256 and compares it with the manifest. Exit 1 when problems are found |
 | `ktx dedupe [--apply\|--hardlink] [--deep] [--json]` | Find byte-identical model files (size + sampled fingerprint first/middle/last MiB; full SHA-256 with `--deep`) and, with `--apply`, replace duplicates with hardlinks to the kept copy (same volume only; never deletes the last copy). Default is a dry run |
@@ -243,9 +248,50 @@ How a download is resolved and stored:
 - `ktx gc [--apply] [--days N]` — lists stale `*.part` downloads under model roots, `*.ktxlink.tmp` leftovers, `<home>/logs/*.log` older than N days and `<home>/*.tmp` / `*.json.tmp`; only `--apply` deletes.
 - `ktx space` — per model root: existence, model count (resolved under that root), all files, bytes used, drive total/free, and which root is the pull target (the first root); plus duplicate groups and reclaimable GiB unless `--no-dupes`.
 
+## Self-learning harness (`ktx learn`)
+
+`ktx run` learns after every task. No model weights are trained or fine-tuned: learning is a scored task journal plus a versioned prompt playbook (skills) that is injected into later system prompts and evaluated against the plain draft.
+
+What happens on each `ktx run` (defaults; see the `learn` config block):
+
+1. **Draft ("before")** — a plain chat completion with only your `--system` prompt (and images, if any).
+2. **Enhanced final ("after")** — a second call rewrites the draft using the active playbook plus a polish directive at lower temperature. Both answers get a heuristic quality score (0–100) and the higher-scoring one is kept; if the rewrite is worse the draft wins (`kept_draft`).
+3. **Reflection** — the local model reviews the task and returns strict JSON with at most one reusable lesson (`{"keep": true, "name": ..., "lesson": ..., "tags": [...], "confidence": 0..1}`) or `{"keep": false}`. If it cannot answer in JSON (or the call fails), a deterministic fallback derives a lesson from the quality signals (empty answer, truncation, refusal, repetition, missing structure, off-topic); a good answer simply yields no lesson. A reflection failure never fails the run.
+4. **Playbook update** — the lesson becomes a skill, or reinforces a similar one (same name or Jaccard ≥ 0.7). Adding a skill writes a new playbook version (`learn/history/NNNN.json`); reinforcement, stats and hit/use counters update in place. Skills beyond `learn.max_skills` are pruned from the weakest, never the lesson just taught.
+5. **Journal + smart rate** — the task (prompt, answer, draft, quality signals, usage, lesson, version before/after, injected skill ids) is appended to `learn/tasks.jsonl`. The **smart rate** is the rolling mean quality of the last `learn.rate_window` tasks (default 20); baseline is the mean of the first five; `gain` is smart rate − baseline.
+6. **Footer** — `ktx run` prints a dim stderr line, e.g. `ktx learn · quality 58.0 → 74.0 (+16.0) · smart rate 61.2 → 63.5 (+2.3) · playbook v2 → v3 (+1 skill: name) · undo: ktx learn undo`. `--json` adds a `learning` object with `before`/`after`, `quality`, `lesson`, `change`, `task` and `revert`. `--explain` adds lesson detail.
+7. **Injection** — before each task the highest-confidence skills that fit `learn.max_prompt_chars` (default 1400) and `learn.max_skills` are appended to the system prompt as a `## Learned playbook (vN)` block; each injected skill's `uses` counter is incremented.
+
+Quality score (heuristic, no model): coverage/length up to the prompt's needs (30), structure — sentences, list/code/heading, paragraphs (15), lexical diversity (15), prompt-topic keyword/bigram relevance (20), directness / non-refusal (20); minus penalties for truncation (`finish_reason=length`, −12), repeated sentences, word loops, prompt echoing and abrupt endings. It is a proxy for improvement, not a judge.
+
+Revert anything at any time — history snapshots are never deleted:
+
+```bash
+ktx learn status            # version, skills, smart rate, switches, files
+ktx learn diff              # previous → current playbook (default)
+ktx learn diff 1 3          # any two versions (or --from 1 --to 3)
+ktx learn history           # every version with its +/- change
+ktx learn show 2            # full snapshot of a version
+ktx learn skills            # skills, confidence, hits, uses, source task
+ktx learn teach "Always give a worked example for abstract concepts." --tag style
+ktx learn forget <name|id>
+ktx learn undo              # back to the state before the last change (new version)
+ktx learn revert 1          # restore version 1's skills (new version)
+ktx learn reset --yes       # empty playbook (history kept; still revertible)
+ktx learn train [--dry-run] # merge near-duplicate skills, prune, refresh stats (offline)
+ktx learn enable | disable  # toggle learning in config
+ktx learn explain           # short self-description
+```
+
+Files (under `~/.kinetrex-super/learn/`, or `KTX_HOME`): `playbook.json` (current skills + stats), `history/NNNN.json` (every version), `tasks.jsonl` (append-only journal).
+
+Config (`learn`): `enabled` (true), `inject` (true), `enhance` (true), `reflect` (true), `max_skills` (24, 1–200), `max_prompt_chars` (1400, 200–8000), `rate_window` (20, 3–200). Example: `ktx config --set learn.enhance=false --set learn.max_skills=12`. Per-run flags: `--no-learn`, `--enhance` / `--no-enhance`, `--no-reflect`, `--explain`.
+
+Honest limits: the weights and base model are untouched, so "smarter" means better-prompted answers from the same model; the quality score is heuristic; enhancement and reflection add 2 extra model calls per `ktx run` (skip with `--no-enhance` / `--no-reflect` or `--no-learn`); lessons come from the local model itself and can be wrong — review with `ktx learn skills`, drop bad ones with `forget`, and revert freely. `ktx learn` works offline; the dashboard exposes `/api/learn` and `ktx report` includes the learning summary.
+
 ## Report (`ktx report`)
 
-`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
+`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status, the self-learning summary (`learning`: version, skills, tasks, smart rate, baseline, gain, enabled, revert hint) and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
 
 ## How the planner decides
 
@@ -304,6 +350,7 @@ Binds to `127.0.0.1:8095` by default (`dashboard_port`). No third-party dependen
 | `/api/ram` | GET | RAM status, safe-clean plan, top processes, last clean log |
 | `/api/ram/clean` | POST | `{dry_run: true}` preview; `{dry_run: false}` safe clean. Never elevates |
 | `/api/server` | GET | Managed server status (never includes the API key) |
+| `/api/learn` | GET | Self-learning status: playbook version, skills, smart rate, switches, task count, files |
 | `/api/server/start` | POST | `{model, ctx, kv, port?}` — resolves the model and starts `llama-server` in the background with the configured parallel/jinja/vision settings |
 | `/api/server/stop` | POST | Stops the managed server |
 | `/api/chat` | POST | Proxies `messages` (and optional `max_tokens`, `temperature`, …) to the running server's `/v1/chat/completions` |
@@ -344,6 +391,10 @@ Config file: `~/.kinetrex-super/config.json` (override the folder with `KTX_HOME
 | `ui.mode` | `auto` | Passed to the upstream chat UI (`auto`, or via `KT_UI`) |
 | `layout` | `auto` | `auto`, `fast`, `strict` for the chat UI |
 | `search`, `think` | — | Search-provider and thinking-budget settings passed through to the upstream UI |
+| `learn.enabled` / `learn.inject` / `learn.enhance` / `learn.reflect` | `true` | Self-learning harness switches: learn on `ktx run`, inject skills into prompts, draft → refined final pass, ask for a reflection lesson |
+| `learn.max_skills` | `24` | Maximum skills kept in the playbook (1–200); weakest pruned |
+| `learn.max_prompt_chars` | `1400` | Character budget for the injected playbook block (200–8000) |
+| `learn.rate_window` | `20` | Rolling window for the smart rate (3–200) |
 
 Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separated), `KTX_CTX`, `KTX_KV`, `KTX_PORT`, `KTX_HOME`, `KTX_ATLAS`, `KTX_API` (atlas bridge), `KTX_HF_ENDPOINT` (Hugging Face base URL), `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` (download tokens), `SOURCE_DATE_EPOCH` (reproducible package builds), `NO_COLOR`. Upstream UI variables (`KT_UI`, etc.) are honoured by `ktx chat`.
 
@@ -372,6 +423,7 @@ Engine discovery order: `engine_dir`/`KTX_ENGINE_DIR` → `<nearest>/engines/*` 
 - Linux support is implemented from kernel interfaces (`/proc`, `/sys`) and covered by unit tests; the Linux binary and `.deb` / Arch / RPM / tarball packages are built in CI. The pure-Python package builders (deb `ar` archive, Arch `.pkg.tar.*`, portable tarball) are unit-tested on Windows too, but `rpmbuild`/`dpkg-deb`/`makepkg` installation was not available on the development machine, so package installation itself is validated by CI rather than locally.
 - `ktx serve` and `ktx chat` need an actual `llama-server` binary and enough memory for the model you pick. Starting a 25 GB model on a 12 GB GPU + 16 GB RAM machine will work only through slow mmap paging.
 - `ktx bench`/`ktx qualify` need `llama-bench` in the selected engine folder; a different engine without it fails with a clear message.
+- `ktx learn` is a prompt/playbook + evaluation harness, not training: weights never change, the quality score is heuristic, and enhancement/reflection add two model calls per `ktx run`. `learn/tasks.jsonl` grows with every learned task (it is plain JSONL; trim it if you want).
 
 ## License
 
