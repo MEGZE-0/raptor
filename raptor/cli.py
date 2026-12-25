@@ -182,23 +182,27 @@ def _shell_guided_chat(cfg: Config) -> int:
 
 
 def _shell_guided_search_and_pull(cfg: Config) -> int:
-    """Guided category + style search and one-number download for [2] Find & Download New Models."""
+    """3-step clickable & numbered Hugging Face search + download wizard."""
     from . import pull
-    _out()
-    _out(tui.gradient_text("Step 1: What kind of AI do you want?"))
-    _out(f"  {paint('[1]', 'amber', 'bold')} General Chat")
-    _out(f"  {paint('[2]', 'amber', 'bold')} Coding & Agentic Coding")
-    _out(f"  {paint('[3]', 'amber', 'bold')} Deep Thinking / Math")
-    _out(f"  {paint('[4]', 'amber', 'bold')} Vision & Images")
-    _out(f"  {paint('[5]', 'amber', 'bold')} Search / Embeddings")
-    _out(f"  {paint('[6]', 'amber', 'bold')} Type custom keyword")
-    _out(f"  {paint('[0]', 'dim')} Back")
-    try:
-        kind = input("Pick a category [1-6, 0=back]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        _out()
-        return 0
-    if not kind or kind == "0":
+
+    cat_choice = tui.pick_menu(
+        "Step 1: What kind of AI model do you want?",
+        [
+            ("1", "General Chat & Assistant", "everyday Q&A, writing, summarizing"),
+            ("2", "Coding & Agentic Coding", "code generation, debugging, tool use"),
+            ("3", "Deep Thinking & Reasoning", "math, logic, step-by-step reasoning"),
+            ("4", "Vision & Multimodal", "understand images & screenshots"),
+            ("5", "Embeddings & Search / RAG", "semantic search & document lookup"),
+            ("6", "Voice, Speech & Audio", "speech-to-text & text-to-speech"),
+            ("7", "Cybersecurity & Pentesting", "security analysis & CTF"),
+            ("8", "Image Generation", "text-to-image diffusion models"),
+            ("9", "Video Generation", "text-to-video & image-to-video"),
+            ("10", "All Categories / Keyword", "search by custom name or browse all"),
+            ("0", "Back", "return to main cockpit"),
+        ],
+        prompt="Click a button, use arrows + Enter, or type [1-10, 0=back]: ",
+    )
+    if not cat_choice or cat_choice == "0":
         return 0
     cat_map = {
         "1": "llm",
@@ -206,47 +210,69 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
         "3": "reasoning",
         "4": "vision",
         "5": "embedding",
+        "6": "speech",
+        "7": "security",
+        "8": "image",
+        "9": "video",
+        "10": None,
     }
-    cat: str | None = cat_map.get(kind)
+    cat: str | None = cat_map.get(cat_choice)
     query = ""
-    if kind == "6":
+    if cat_choice == "10":
         try:
-            query = input("Enter model name or keyword to search: ").strip()
+            query = input("Enter a model name/keyword (or press Enter to browse top models): ").strip()
         except (EOFError, KeyboardInterrupt):
             _out()
             return 0
-        if not query:
-            return 0
-    elif kind not in cat_map:
-        _out(paint("Invalid choice. Returning to menu.", "dim"))
-        return 0
 
-    _out()
-    _out(tui.gradient_text("Step 2: Pick model style"))
-    _out(f"  {paint('[1]', 'amber', 'bold')} Standard (Censored)")
-    _out(f"  {paint('[2]', 'amber', 'bold')} Uncensored (Abliterated)")
-    _out(f"  {paint('[3]', 'amber', 'bold')} Both")
-    try:
-        style_pick = input("Pick a style [1-3, Enter=Both]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        _out()
+    style_pick = tui.pick_menu(
+        "Step 2: Pick model style (Censored vs Uncensored)",
+        [
+            ("1", "Standard (Censored)", "safety-aligned official releases"),
+            ("2", "Uncensored (Abliterated)", "no refusals / heretic / abliterated"),
+            ("3", "Both (Show All)", "show standard and uncensored together"),
+            ("0", "Back", "cancel search"),
+        ],
+        prompt="Click a button, use arrows + Enter, or type [1-3, 0=back]: ",
+        default_key="3",
+    )
+    if not style_pick or style_pick == "0":
         return 0
-    if style_pick == "0":
+    censored = {"1": "censored", "2": "uncensored", "3": None}.get(style_pick)
+
+    fit_pick = tui.pick_menu(
+        "Step 3: Device Compatibility & Memory Mode",
+        [
+            ("1", "GPU Only (Fastest)", "fits 100% inside your graphics card"),
+            ("2", "Compatible (GPU + Spill on RAM)", "runs smoothly on GPU or GPU + RAM"),
+            ("3", "Spill on RAM Only (Hybrid)", "uses both graphics card and system RAM"),
+            ("4", "Show All Models", "include slow or too-big models"),
+            ("5", "Not Compatible Only", "models too large for this PC"),
+            ("0", "Back", "cancel search"),
+        ],
+        prompt="Click a button, use arrows + Enter, or type [1-5, 0=back]: ",
+        default_key="2",
+    )
+    if not fit_pick or fit_pick == "0":
         return 0
-    censored_map = {"1": "censored", "2": "uncensored", "3": None, "": None}
-    if style_pick not in censored_map:
-        _out(paint("Invalid choice. Showing Both.", "dim"))
-    censored = censored_map.get(style_pick)
+    fit_mode = {
+        "1": "gpu",
+        "2": "compatible",
+        "3": "hybrid",
+        "4": "all",
+        "5": "incompatible",
+    }.get(fit_pick, "compatible")
 
     ctx = int(cfg.get("ctx") or 8192)
     kv = str(cfg.get("kv") or "q8")
     try:
-        with tui.Spinner(f"Searching Hugging Face for '{query or cat}'..."):
+        with tui.Spinner(f"Searching Hugging Face ({cat or query or 'all'})..."):
             res = pull.search_hf(
                 query,
                 category=cat,
                 censored=censored,
-                compatible_only=False,
+                fit_mode=fit_mode,
+                compatible_only=(fit_mode == "compatible"),
                 sort="score",
                 limit=15,
                 gguf_only=True,
@@ -258,8 +284,16 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
         return 1
     results = res.get("results") or []
     if not results:
-        _out(paint("No matching models found.", "dim"))
+        _out(paint("No matching models found for those filters. Try 'Show All Models' or 'Both'.", "dim"))
         return 0
+    mem_labels = {
+        "gpu": paint("GPU 100%", "green"),
+        "hybrid": paint("Spill on RAM", "amber"),
+        "cpu": paint("CPU / RAM", "steel"),
+        "mmap": paint("Disk / Slow", "orange"),
+        "unsupported": paint("Won't Fit", "red"),
+        "companion": paint("Helper", "dim"),
+    }
     tbl = []
     for idx, r in enumerate(results, 1):
         sc = int(r.get("score", 0))
@@ -267,18 +301,21 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
         sz = f"~{r['est_size_gb']:.1f} GB" if r.get("est_size_gb") else "?"
         mode = r.get("censored_mode", "censored")
         style_txt = paint("Uncensored", "magenta") if mode == "uncensored" else paint("Standard", "dim")
+        pl = str(r.get("placement") or "")
+        mem_txt = mem_labels.get(pl, pl) if r.get("compatible") else paint("Not Compatible", "red")
         tbl.append([
             str(idx),
             tui.score_badge(sc, width=12),
             _rating_pill(rt),
             style_txt,
+            mem_txt,
             sz,
             r.get("speed_plain", r.get("est_speed", "—")),
             r["id"],
         ])
     _out()
     _out(tui.gradient_text("Recommended Downloads (Higher Score = Better for Your PC)"))
-    _out(table(tbl, ["#", "Score /100", "Rating", "Style", "Size", "Speed", "Model"]))
+    _out(table(tbl, ["#", "Score /100", "Rating", "Style", "Memory Mode", "Size", "Speed", "Model"]))
     _out()
     try:
         pick = input("Type a number to download (or Enter to go back): ").strip()

@@ -825,7 +825,7 @@ def assess_hf_compatibility(item: dict[str, Any], profile: Any | None = None,
 
 
 def search_hf(query: str = "", *, category: str | None = None, compatible_only: bool = False,
-              censored: str | None = None,
+              censored: str | None = None, fit_mode: str | None = None,
               sort: str = "downloads", limit: int = 15, gguf_only: bool = True,
               token: str | None = None, endpoint: str | None = None, timeout: float = 20.0,
               profile: Any | None = None, ctx: int = 8192, kv: str = "q8") -> dict[str, Any]:
@@ -841,10 +841,14 @@ def search_hf(query: str = "", *, category: str | None = None, compatible_only: 
     if censored_norm in ("", "all"):
         censored_norm = None
 
+    fit_norm = (fit_mode or "").strip().lower() or None
+    if fit_norm == "all":
+        fit_norm = None
+
     fetch_limit = min(
         60,
         max(
-            limit * (3 if (cat_filter or compatible_only or censored_norm or sort in ("score", "fit")) else 1),
+            limit * (3 if (cat_filter or compatible_only or censored_norm or fit_norm or sort in ("score", "fit")) else 1),
             limit,
         ),
     )
@@ -898,6 +902,14 @@ def search_hf(query: str = "", *, category: str | None = None, compatible_only: 
         if censored_norm in ("censored", "uncensored") and row["censored_mode"] != censored_norm:
             continue
         if compatible_only and not row["compatible"]:
+            continue
+        if fit_norm == "gpu" and row["placement"] != "gpu":
+            continue
+        if fit_norm == "compatible" and not row["compatible"]:
+            continue
+        if fit_norm == "hybrid" and row["placement"] != "hybrid":
+            continue
+        if fit_norm == "incompatible" and row["compatible"]:
             continue
         assessed.append(row)
 

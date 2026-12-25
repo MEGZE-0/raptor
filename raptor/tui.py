@@ -636,3 +636,243 @@ class Spinner:
                 sys.stdout.flush()
             except Exception:
                 pass
+
+
+def pick_menu(
+    title: str,
+    options: list[tuple[str, str, str]],
+    *,
+    prompt: str = "Click a button, use arrows + Enter, or type a number: ",
+    default_key: str | None = None,
+) -> str | None:
+    """Interactive clickable-button & keyboard selector for terminal UIs.
+
+    Each option is ``(key, label, hint)``. On Windows/POSIX TTYs with color,
+    renders pill buttons and supports:
+      - Mouse click directly on any button (VT SGR mouse mode)
+      - Arrow keys (Up/Down/Left/Right) + Enter
+      - Typing the option number/key directly
+    Falls back cleanly to numbered ``input()`` when stdin/stdout is not a TTY.
+    """
+    if not options:
+        return None
+    keys = [str(k) for k, _lbl, _hint in options]
+    interactive = is_tty() and sys.stdin is not None and sys.stdin.isatty() and supports_color()
+
+    if not interactive:
+        sys.stdout.write(f"\n{gradient_text(title) if supports_color() else title}\n")
+        for key, label, hint in options:
+            h = f"  ({hint})" if hint else ""
+            sys.stdout.write(f"  [{key}] {label}{h}\n")
+        sys.stdout.flush()
+        try:
+            ans = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if not ans and default_key is not None:
+            return default_key
+        return ans if ans in keys else None
+
+    # Render clickable button rows inside a clean box
+    sel_idx = 0
+    if default_key in keys:
+        sel_idx = keys.index(default_key)
+
+    def _render_lines(active_idx: int) -> tuple[list[str], list[tuple[int, int, int, str]]]:
+        lines: list[str] = []
+        hitboxes: list[tuple[int, int, int, str]] = []
+        for idx, (key, label, hint) in enumerate(options):
+            active = idx == active_idx
+            if active:
+                btn = f"\x1b[1;38;2;11;13;16;48;2;255;161;58m [ {key} ] {label} \x1b[0m"
+                h_txt = f" {_fg(brand.COLORS['amber_hi'])}{hint}\x1b[0m" if hint else ""
+            else:
+                btn = f"\x1b[38;2;242;239;233;48;2;28;34;43m [ {key} ] {label} \x1b[0m"
+                h_txt = f" \x1b[2m{hint}\x1b[0m" if hint else ""
+            row_str = f"{btn}{h_txt}"
+            lines.append(row_str)
+            # Inside box(): left border is "│ " (col 3, 1-based), button spans visible_len(btn)
+            btn_w = visible_len(btn)
+            hitboxes.append((idx, 3, 3 + btn_w - 1, key))
+        return lines, hitboxes
+
+    def _draw(active_idx: int, first: bool) -> list[tuple[int, int, int, str]]:
+        lines, hitboxes = _render_lines(active_idx)
+        panel = box(title, lines, width=78, border_hex="#26303A", title_hex="#FFA13A")
+        total_lines = len(panel.splitlines()) + 1
+        if not first:
+            sys.stdout.write(f"\x1b[{total_lines}A")
+        for ln in panel.splitlines():
+            sys.stdout.write(f"\r\x1b[2K{ln}\n")
+        sys.stdout.write(f"\r\x1b[2K  \x1b[2m{prompt}\x1b[0m")
+        sys.stdout.flush()
+        # Map 0-based line offset from top of panel (row 0 = top border, row 1 = option 0)
+        return [(1 + idx, x0, x1, k) for idx, x0, x1, k in hitboxes]
+
+    # Enable VT input + SGR mouse on Windows/POSIX
+    if os.name == "nt":
+        enable_vt()
+        try:
+            import msvcrt  # type: ignore[import-not-found]
+        except ImportError:
+            msvcrt = None
+    else:
+        msvcrt = None
+
+    def _read_event() -> tuple[str, Any]:
+        if os.name == "nt" and msvcrt is not None:
+            ch = msvcrt.getwch()
+            if ch in ("\x00", "\xe0"):
+                code = msvcrt.getwch()
+                return ("key", {"H": "UP", "P": "DOWN", "K": "LEFT", "M": "RIGHT"}.get(code, ""))
+            if ch == "\x1b":
+                # Check if VT mouse/arrow sequence follows quickly
+                buf = ""
+                t_end = time.perf_counter() + 0.03
+                while time.perf_counter() < t_end:
+                    if msvcrt.kbhit():
+                        c = msvcrt.getwch()
+                        buf += c
+                        if buf.startswith("[<") and c in ("M", "m"):
+                            break
+                        if len(buf) >= 2 and buf[0] == "[" and c.isalpha():
+                            break
+                    time.sleep(0.002)
+                if buf.startswith("[<") and buf.endswith("M"):
+                    parts = buf[2:-1].split(";")
+                    if len(parts) == 3:
+                        try:
+                            b, x, y = int(parts[0]), int(parts[1]), int(parts[2])
+                            if b == 0:
+                                return ("mouse", (x, y))
+                        except ValueError:
+                            pass
+                    return ("noop", None)
+                if buf in ("[A", "OA"):
+                    return ("key", "UP")
+                if buf in ("[B", "OB"):
+                    return ("key", "DOWN")
+                return ("key", "ESC")
+            if ch in ("\r", "\n"):
+                return ("key", "ENTER")
+            if ch == "\x03":
+                raise KeyboardInterrupt
+            if ch == "\x08":
+                return ("key", "BACKSPACE")
+            return ("char", ch)
+        # POSIX fallback via input()
+        try:
+            ans = input().strip()
+        except (EOFError, KeyboardInterrupt):
+            return ("key", "ESC")
+        return ("line", ans)
+
+    # Query/track cursor or use relative mouse row? On Windows Terminal, SGR mouse y is 1-based screen row.
+    # Use DSR (\x1b[6n) when available to know panel's starting screen row!
+    def _query_cursor_row() -> int | None:
+        if os.name != "nt" or msvcrt is None:
+            return None
+        try:
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+            sys.stdout.write("\x1b[6n")
+            sys.stdout.flush()
+            resp = ""
+            deadline = time.perf_counter() + 0.08
+            while time.perf_counter() < deadline:
+                if msvcrt.kbhit():
+                    c = msvcrt.getwch()
+                    resp += c
+                    if c == "R":
+                        break
+                time.sleep(0.002)
+            m = re.match(r"\x1b\[(\d+);(\d+)R", resp)
+            if m:
+                return int(m.group(1))
+        except Exception:
+            pass
+        return None
+
+    panel_top_row = _query_cursor_row()
+    typed_buf = ""
+    if os.name == "nt" and msvcrt is not None:
+        # Enable ENABLE_MOUSE_INPUT (0x0010) and disable ENABLE_QUICK_EDIT_MODE (0x0040) on stdin
+        old_in_mode = None
+        h_in = None
+        try:
+            import ctypes
+            STD_INPUT_HANDLE = -10
+            h_in = ctypes.windll.kernel32.GetStdHandle(STD_INPUT_HANDLE)
+            mode = ctypes.c_uint32()
+            if ctypes.windll.kernel32.GetConsoleMode(h_in, ctypes.byref(mode)):
+                old_in_mode = mode.value
+                new_mode = (old_in_mode | 0x0010 | 0x0200) & ~0x0040  # ENABLE_MOUSE_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT, ~QUICK_EDIT
+                ctypes.windll.kernel32.SetConsoleMode(h_in, new_mode)
+        except Exception:
+            old_in_mode = None
+
+        sys.stdout.write("\x1b[?25l\x1b[?1000h\x1b[?1006h")
+        sys.stdout.flush()
+        try:
+            boxes = _draw(sel_idx, first=True)
+            if panel_top_row is None:
+                cur_after = _query_cursor_row()
+                if cur_after is not None:
+                    panel_top_row = max(1, cur_after - (len(options) + 2))
+            while True:
+                ev, val = _read_event()
+                if ev == "key":
+                    if val == "UP":
+                        sel_idx = (sel_idx - 1) % len(options)
+                        boxes = _draw(sel_idx, first=False)
+                    elif val == "DOWN":
+                        sel_idx = (sel_idx + 1) % len(options)
+                        boxes = _draw(sel_idx, first=False)
+                    elif val == "ENTER":
+                        if typed_buf and typed_buf in keys:
+                            return typed_buf
+                        return keys[sel_idx]
+                    elif val == "ESC":
+                        return None
+                    elif val == "BACKSPACE":
+                        typed_buf = typed_buf[:-1]
+                elif ev == "char":
+                    c = str(val)
+                    if c.isdigit() or c.isalpha():
+                        typed_buf += c
+                        # If unambiguous single-char match (no longer key starts with typed_buf), return immediately!
+                        if typed_buf in keys and not any(k != typed_buf and k.startswith(typed_buf) for k in keys):
+                            return typed_buf
+                        if not any(k.startswith(typed_buf) for k in keys):
+                            typed_buf = c if any(k.startswith(c) for k in keys) else ""
+                            if typed_buf in keys and not any(k != typed_buf and k.startswith(typed_buf) for k in keys):
+                                return typed_buf
+                elif ev == "mouse" and panel_top_row is not None:
+                    mx, my = val
+                    rel_row = my - panel_top_row
+                    for row_off, x0, x1, k in boxes:
+                        if rel_row == row_off and x0 <= mx <= x1:
+                            return k
+                elif ev == "line":
+                    return val if val in keys else None
+        except KeyboardInterrupt:
+            return None
+        finally:
+            sys.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?25h\n")
+            sys.stdout.flush()
+            if old_in_mode is not None and h_in is not None:
+                try:
+                    import ctypes
+                    ctypes.windll.kernel32.SetConsoleMode(h_in, old_in_mode)
+                except Exception:
+                    pass
+
+    # Fallback interactive POSIX/no-msvcrt
+    _draw(sel_idx, first=True)
+    try:
+        ans = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if not ans:
+        return keys[sel_idx]
+    return ans if ans in keys else None

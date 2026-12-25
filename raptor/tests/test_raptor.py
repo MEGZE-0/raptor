@@ -947,6 +947,56 @@ def test_dashboard_atlas_redirects_when_missing(monkeypatch, tmp_path):
         httpd.server_close()
 
 
+def test_tui_pick_menu_non_tty(monkeypatch):
+    from raptor import tui
+
+    monkeypatch.setattr(tui, "is_tty", lambda *a: False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "2")
+    choice = tui.pick_menu("Pick", [("1", "One", ""), ("2", "Two", "hint")])
+    assert choice == "2"
+
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    defaulted = tui.pick_menu("Pick", [("1", "One", ""), ("2", "Two", "")], default_key="1")
+    assert defaulted == "1"
+
+
+def test_guided_search_3_step_wizard(monkeypatch, capsys):
+    from raptor import cli, config, pull, tui
+
+    monkeypatch.setattr(tui, "is_tty", lambda *a: False)
+    seen = {}
+
+    def fake_search_hf(q="", **kw):
+        seen.update({"q": q, **kw})
+        return {
+            "ok": True,
+            "results": [
+                {
+                    "id": "bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF",
+                    "score": 92,
+                    "rating": "BEST PICK",
+                    "censored_mode": "uncensored",
+                    "placement": "hybrid",
+                    "compatible": True,
+                    "est_size_gb": 4.4,
+                    "speed_plain": "Fast",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(pull, "search_hf", fake_search_hf)
+    inputs = iter(["2", "2", "3", ""])  # Category 2 (coding), Style 2 (uncensored), Fit 3 (hybrid/spill on RAM), Enter (skip download)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    rc = cli._shell_guided_search_and_pull(config.Config())
+    assert rc == 0
+    assert seen["category"] == "coding"
+    assert seen["censored"] == "uncensored"
+    assert seen["fit_mode"] == "hybrid"
+    out = capsys.readouterr().out
+    assert "Spill on RAM" in out
+    assert "Uncensored" in out
+
+
 def test_score_plan_ranks_capable_gpu_model_above_tiny():
     from raptor import planner
 
@@ -1197,6 +1247,56 @@ def test_dashboard_api_scan_and_hf_search_censored(monkeypatch, tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_tui_pick_menu_non_tty(monkeypatch):
+    from raptor import tui
+
+    monkeypatch.setattr(tui, "is_tty", lambda *a: False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "2")
+    choice = tui.pick_menu("Pick", [("1", "One", ""), ("2", "Two", "hint")])
+    assert choice == "2"
+
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    defaulted = tui.pick_menu("Pick", [("1", "One", ""), ("2", "Two", "")], default_key="1")
+    assert defaulted == "1"
+
+
+def test_guided_search_3_step_wizard(monkeypatch, capsys):
+    from raptor import cli, config, pull, tui
+
+    monkeypatch.setattr(tui, "is_tty", lambda *a: False)
+    seen = {}
+
+    def fake_search_hf(q="", **kw):
+        seen.update({"q": q, **kw})
+        return {
+            "ok": True,
+            "results": [
+                {
+                    "id": "bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF",
+                    "score": 92,
+                    "rating": "BEST PICK",
+                    "censored_mode": "uncensored",
+                    "placement": "hybrid",
+                    "compatible": True,
+                    "est_size_gb": 4.4,
+                    "speed_plain": "Fast",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(pull, "search_hf", fake_search_hf)
+    inputs = iter(["2", "2", "3", ""])  # Category 2 (coding), Style 2 (uncensored), Fit 3 (hybrid/spill on RAM), Enter (skip download)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+    rc = cli._shell_guided_search_and_pull(config.Config())
+    assert rc == 0
+    assert seen["category"] == "coding"
+    assert seen["censored"] == "uncensored"
+    assert seen["fit_mode"] == "hybrid"
+    out = capsys.readouterr().out
+    assert "Spill on RAM" in out
+    assert "Uncensored" in out
 
 
 
