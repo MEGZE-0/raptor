@@ -1,58 +1,66 @@
-# KineT-rex (Public Open-Core Layer)
+# RAPTOR — Local inference, evolved.
 
-> **Fork note — RAPTOR (`raptor`) 2.4.0, formerly KineT-rex Super.** This repository is a fork of the public open layer, rebranded as **RAPTOR — Local inference, evolved.** with an original 8-bit pixel flaming-skull mascot. See [RAPTOR_README.md](./RAPTOR_README.md) for the cross-platform `raptor` launcher, fit planner (with measured benchmarks and disk probes), RAM/disk toolkit, doctor, model catalog (`raptor pull`), one-shot prompts with a self-learning harness (`raptor learn`), optional LoRA fine-tuning (`raptor train`, separate trainer venv, eval gate), server manager, chat wiring, report generator and web dashboard that sit alongside the unmodified `tools/kinetrex/` modules described below.
+![RAPTOR — Local inference, evolved.](branding/raptor-banner.png)
 
-**Run 26B–280B Mixture-of-Experts models locally on ordinary Windows laptops (4 GB GPU or CPU-only).**
+[![Release](https://img.shields.io/github/v/release/MEGZE-0/raptor?color=ffa13a&label=Release)](https://github.com/MEGZE-0/raptor/releases/latest)
+[![License](https://img.shields.io/badge/License-Apache--2.0-6fe3a1)](./LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-6fb4ff)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-ff6e1f)](https://github.com/MEGZE-0/raptor/releases)
 
-- **Website & Benchmarks:** https://kinet-rex.pages.dev/
-- **Open-Core Source (this repo):** https://github.com/Blaze-Workshop/KineT-rex
-- **Compiled Windows Installers & Releases:** https://github.com/Blaze-Workshop/KineT-rex/releases
-- **Documentation, Benchmarks & Issue Tracker:** https://github.com/Blaze-Workshop/KineT-rex-Docs
-- **Instagram (Demos & Updates):** https://www.instagram.com/blaze_workshop/
-- **CLI Commands Guide:** [CLI_REFERENCE.md](./CLI_REFERENCE.md)
-- **Model Weights & CDN Mirror (Hugging Face):** https://huggingface.co/Blaze-Workshop
+**RAPTOR** is a cross-platform (Windows + Linux) **local AI cockpit** for `llama.cpp` models — built for both complete beginners and power users. It combines an animated 8-bit Ghost Rider pixel-skull terminal UI, a **0–100 device compatibility scoring system** ("higher score = better for your PC"), full-drive model auto-discovery, a zero-typing **Hugging Face Model Finder** (with Standard vs. Uncensored/Abliterated filtering), RAM & disk tools, diagnostics, a self-learning prompt harness, optional LoRA fine-tuning, and a local web dashboard.
 
-## Open-Core Architecture
+---
 
-KineT-rex follows a clean open-core split so every user-facing terminal surface, chat interaction, configuration parser, RAM cleaner, and web-search adapter can be independently audited, while the proprietary native inference runtime and planner ship as standalone compiled Windows binaries:
+## Quick Download & Install
 
-### Included in this repository (Apache-2.0 License)
+### Windows (No Python Required)
+1. Download **`RAPTOR-Setup.exe`** from the [Latest Release](https://github.com/MEGZE-0/raptor/releases/latest).
+2. Double-click `RAPTOR-Setup.exe` — it installs `raptor.exe` to `%LOCALAPPDATA%\Programs\raptor`, adds `raptor` to your `PATH`, creates Desktop & Start Menu shortcuts, and scans your PC for existing models.
+3. Open the **RAPTOR** shortcut (or run `raptor` in any terminal).
 
-- **`tools/kinetrex/kt_*.py` (14 UI & Shell Modules):**
-  - `kt_chat.py` — Interactive full-screen & inline streaming terminal chat client (`/kv`, `/ram clean`, `/rewind`, `/compact`, `/copy`, `Alt+W` web search, `Alt+T` thinking, `Alt+V` / `@file.png` images, slash autocomplete)
-  - `kt_screen.py` & `kt_vt.py` — Virtual terminal screen model, pinned composer/status regions, and scrollback/resize renderer
-  - `kt_ui.py` & `kt_console.py` — ANSI theme/glyph engine and Windows console input/mouse handling
-  - `kt_md.py`, `kt_code.py`, `kt_smooth.py` — Streaming Markdown renderer, multi-language syntax highlighter, and frame-paced token smoother
-  - `kt_image.py` — Local image & clipboard attachment helper
-  - `kt_search.py` — Explicit opt-in web search (`Alt+W`) with zero background network traffic
-  - `kt_ram.py` — Safe idle-app memory inspection and working-set trimming
-  - `kt_job.py`, `kt_config.py`, `kt_reload.py` — Windows Job Object lifecycle cleanup, `config.toml` schema validation, and dev live-reload watcher
-- **`tools/kinetrex/tests/`:** Standalone `pytest` suite covering chat layout, Markdown/code lexing, VT100 screen rendering, session state, search parsing, config validation, and the real Windows ConPTY (`conpty.py`) test harness.
-- **`packaging/`:** Third-party open-source attributions (`THIRD_PARTY_NOTICES.md`) and the binary distribution EULA (`LICENSE-BINARY.txt`).
+### Linux
+```bash
+git clone https://github.com/MEGZE-0/raptor.git
+cd raptor
+chmod +x build.sh install.sh
+./install.sh
+```
+Or install `.deb`, Arch (`.pkg.tar.zst`), `.rpm`, or portable `.tar.gz` packages built via `packaging/linux/build-packages.sh`.
 
-### Distributed as Precompiled Binaries (Releases)
-
-- The native x86_64 CPU (`AVX2 / AVX-512`) and NVIDIA CUDA inference runtime, hardware planner, and out-of-core `.ktpack` packing format are closed-source binaries bundled inside the free standalone Windows installers (`KineT-rex-v1.0.2-Setup-CUDA.exe`, `KineT-rex-v1.0.2-Setup-Legacy.exe`, and `KineT-rex-v1.0.1-Setup-CPU.exe`).
-- Download verified installers, SHA-256 checksums, and VirusTotal report links from [GitHub Releases](https://github.com/Blaze-Workshop/KineT-rex/releases/tag/v1.0.2).
-
-### Latest Release (`v1.0.2` CUDA & Legacy Beta · `v1.0.1` CPU-Only)
-
-| Edition | Installer | Size | SHA-256 | VirusTotal |
-| --- | --- | --- | --- | --- |
-| **CUDA (13.5)** | `KineT-rex-v1.0.2-Setup-CUDA.exe` | `559.38 MiB` (`586,551,972` B) | `af2d343e90d7c99f0520bc81cb1833be2bce3de9fae77119cea88067b8638966` | [Report](https://www.virustotal.com/gui/file/af2d343e90d7c99f0520bc81cb1833be2bce3de9fae77119cea88067b8638966) |
-| **Legacy Beta (CUDA 12.8)** | `KineT-rex-v1.0.2-Setup-Legacy.exe` | `527.97 MiB` (`553,613,080` B) | `6d61a742b5e246c4134e308559d69efe7155dc55f89317d1db25425de57eebe6` | [Report](https://www.virustotal.com/gui/file/6d61a742b5e246c4134e308559d69efe7155dc55f89317d1db25425de57eebe6) |
-| **CPU-Only** | `KineT-rex-v1.0.1-Setup-CPU.exe` | `48.77 MiB` (`51,138,232` B) | `2d83d19f01631ba00429a7e6a9a338d84f461e041d88562addeb8b8011c665b2` | [Report](https://www.virustotal.com/gui/file/2d83d19f01631ba00429a7e6a9a338d84f461e041d88562addeb8b8011c665b2) |
-
-## Running the Standalone Test Suite
-
-Requires Python 3.11+ on Windows:
-
-```powershell
-python -m pip install -r tools/kinetrex/tests/requirements.txt
-python -X utf8 -m pytest tools/kinetrex/tests
+### From Source (Python 3.10+)
+```bash
+git clone https://github.com/MEGZE-0/raptor.git
+cd raptor
+pip install -e ".[full]"
+raptor
 ```
 
-## Licensing
+---
 
-- Source code in this repository (`tools/kinetrex/`) is licensed under the **Apache License 2.0** — see [LICENSE](./LICENSE).
-- Precompiled KineT-rex Windows installers and native engine binaries are governed by [packaging/LICENSE-BINARY.txt](./packaging/LICENSE-BINARY.txt) and [packaging/THIRD_PARTY_NOTICES.md](./packaging/THIRD_PARTY_NOTICES.md).
+## Key Features
+
+- **Beginner-First Numbered Cockpit (`raptor` / `raptor shell`)**: Launch with `[1] Chat with AI`, `[2] Find & Download New Models`, `[3] Browse My Models`, `[4] Open Web Dashboard`, `[5] Check PC Health`, `[6] Free Up Memory (RAM)`, `[7] Scan Full PC / Drives`.
+- **0–100 Model Scoring & RGB Progress Bars**: Every local and Hugging Face model is scored `0–100` for *your* exact GPU/RAM/disk (`BEST PICK`, `GREAT`, `GOOD`, `SLOW`, `WON'T FIT`) with plain-English speed and purpose labels.
+- **Full-Drive Model Auto-Discovery (`raptor scan`)**: Scans all drives on your PC/laptop for `.gguf`, `.safetensors`, and `.onnx` models, shows their exact locations, and saves discovered folders automatically.
+- **Zero-Typing Hugging Face Finder (`raptor search`)**: Filter by category (**General Chat**, **Coding & Agentic**, **Deep Thinking**, **Vision**, **Embeddings**) and **Standard (Censored)** vs. **Uncensored (Abliterated)**, then download with resumable `.part` files and SHA-256 verification (`raptor pull`).
+- **Web Dashboard (`raptor dashboard`)**: Local control panel at `http://127.0.0.1:8095/console` with 1-click Hugging Face category/censored pills, **Scan Full PC**, RAM cleanup, doctor checks, and 1-click model launch.
+- **Engine Management & Automatic Fallback**: Discovers `llama-server` / `llama-bench` (CUDA, Vulkan, Metal, HIP, SYCL, CPU) and automatically falls back across discovered engines if a custom model architecture/quant fails to load.
+- **Self-Learning Harness & Optional LoRA Fine-Tuning**: `raptor run` / `raptor learn` tracks scored answers in a versioned prompt playbook; `raptor train` exports SFT/DPO datasets and trains QLoRA/LoRA adapters in an isolated trainer venv with an eval gate.
+
+---
+
+## Documentation & Links
+
+- **Full CLI & Feature Guide**: [RAPTOR_README.md](./RAPTOR_README.md)
+- **Wiki & Tutorials**: [GitHub Wiki](https://github.com/MEGZE-0/raptor/wiki)
+- **Build & Packaging Guide**: [docs/BUILD.md](./docs/BUILD.md)
+- **Changelog**: [CHANGELOG.md](./CHANGELOG.md)
+- **Contributing**: [CONTRIBUTING.md](./CONTRIBUTING.md)
+- **Security Policy**: [SECURITY.md](./SECURITY.md)
+
+---
+
+## Attribution & License
+
+- Licensed under the **Apache License 2.0** — see [LICENSE](./LICENSE).
+- Built around the unmodified Apache-2.0 open-core terminal modules in `tools/kinetrex/` from [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex). See [packaging/THIRD_PARTY_NOTICES.md](./packaging/THIRD_PARTY_NOTICES.md) and [packaging/LICENSE-BINARY.txt](./packaging/LICENSE-BINARY.txt).

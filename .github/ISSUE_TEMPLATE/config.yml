@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: RAPTOR Wiki & Guides
+    url: https://github.com/MEGZE-0/raptor/wiki
+    about: Read installation guides, 0-100 scoring docs, and troubleshooting.

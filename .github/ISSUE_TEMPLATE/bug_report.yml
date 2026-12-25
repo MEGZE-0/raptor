@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in RAPTOR
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report an issue! Please fill out the details below.
+  - type: input
+    id: version
+    attributes:
+      label: RAPTOR Version
+      description: Run `raptor version`
+      placeholder: "2.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 / Windows 10
+        - Linux (Ubuntu / Debian / Arch / Fedora)
+        - macOS
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact command or steps to reproduce.
+      placeholder: |
+        1. Run `raptor ...`
+        2. See error ...
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`raptor doctor --quick` output (optional)"
+      render: text

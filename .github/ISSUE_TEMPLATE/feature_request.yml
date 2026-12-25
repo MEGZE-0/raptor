@@ -1,0 +1,17 @@
+name: Feature Request / Model Preset
+description: Suggest a new feature, UX improvement, or Hugging Face model preset
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature, workflow, or model preset you'd like added.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would this help?
+      description: Who benefits and how does it improve the RAPTOR experience?
