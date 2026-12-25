@@ -8,6 +8,8 @@ Serves on 127.0.0.1 (default port 8095):
   /api/models  -> scanned models with placement plans (JSON)
   /api/doctor  -> doctor report (JSON)
   /api/ram     -> RAM status, safe-clean plan, top processes (JSON)
+  /api/learn   -> self-learning harness status (JSON)
+  /api/train   -> fine-tuning adapters + training runtime status (JSON)
   POST /api/ram/clean         {"dry_run": true|false}   (always "safe" mode only)
   POST /api/server/start      {"model": "<id or name substring>", "ctx": 8192, "kv": "q8"}
   POST /api/server/stop
@@ -266,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/learn":
                 from . import learn
                 return self._json(learn.status_dict(cfg))
+            if path == "/api/train":
+                from . import finetune
+                return self._json(finetune.status_dict(cfg))
             if path in ("/favicon.ico",):
                 return self._send(204, b"")
             # static passthrough for same-folder assets requested by the atlas (none expected)
@@ -369,7 +374,7 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
     print(f"KineT-rex Super dashboard on http://{host}:{port}")
     print(f"  atlas:   {atlas or '(not found — serving built-in console at /console)'}")
     print(f"  console: http://{host}:{port}/console")
-    print("  API:     /api/status /api/models /api/doctor /api/ram /api/server")
+    print("  API:     /api/status /api/models /api/doctor /api/ram /api/server /api/learn /api/train")
     print("Press Ctrl+C to stop.")
     try:
         srv.serve_forever(poll_interval=0.5)

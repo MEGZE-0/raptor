@@ -11,7 +11,7 @@ The packages install the standalone Linux binary built by PyInstaller
 (default: dist/ktx) plus the man page, shell completions, systemd user unit and
 license files. This script never needs root: call it from the repo root, e.g.
 
-    python3 packaging/linux/mkpkg.py all --version 2.2.0 --binary dist/ktx
+    python3 packaging/linux/mkpkg.py all --version 2.3.0 --binary dist/ktx
 
 RPM is built by packaging/linux/build-packages.sh with rpmbuild when available.
 """

@@ -1,6 +1,6 @@
 pkgbase = ktx
 	pkgdesc = KineT-rex Super (ktx) - local LLM cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)
-	pkgver = 2.2.0
+	pkgver = 2.3.0
 	pkgrel = 1
 	url = https://github.com/OWNER/kinetrex-super
 	arch = x86_64
@@ -11,7 +11,7 @@ pkgbase = ktx
 	conflicts = kinetrex-super
 	options = !strip
 	options = !debug
-	source = ktx-2.2.0-linux-x64.tar.gz::https://github.com/OWNER/kinetrex-super/releases/download/v2.2.0/ktx-2.2.0-linux-x64.tar.gz
+	source = ktx-2.3.0-linux-x64.tar.gz::https://github.com/OWNER/kinetrex-super/releases/download/v2.3.0/ktx-2.3.0-linux-x64.tar.gz
 	sha256sums = SKIP
 
 pkgname = ktx

@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover
     psutil = None
 
 _FLAGS_WITH_VALUE = {"--load-mode", "--n-cpu-moe", "--parallel", "--mmproj", "--mmproj-url", "--flash-attn",
-                     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template"}
+                     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template", "--lora"}
 
 
 def state_path() -> Path:
@@ -112,7 +112,8 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
                   api_key: str | None = None, mmproj: str | None = None,
                   embeddings: bool | None = None, parallel: int | None = None,
                   jinja: bool | None = None, vision: bool | None = None,
-                  disable_flags: list[str] | set[str] | None = None) -> list[str]:
+                  disable_flags: list[str] | set[str] | None = None,
+                  lora: list[str] | str | None = None) -> list[str]:
     """Full llama-server argv for a plan produced by planner.plan_for_model."""
     server = Path(engine_dir) / ("llama-server.exe" if IS_WIN else "llama-server")
     if not server.is_file():
@@ -164,6 +165,11 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
         embeddings = plan.get("category") == "embedding"
     if embeddings:
         cmd += ["--embeddings"]
+    lora_paths: list[str] = []
+    if lora:
+        lora_paths = [str(x) for x in ([lora] if isinstance(lora, (str, Path)) else list(lora)) if str(x).strip()]
+    for lp in lora_paths:
+        cmd += ["--lora", lp]
     if api_key:
         cmd += ["--api-key", api_key]
     if extra:
@@ -328,7 +334,8 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
           mmproj: str | None = None, embeddings: bool | None = None,
           parallel: int | None = None, jinja: bool | None = None,
           vision: bool | None = None, resilient: bool = True, max_attempts: int = 3,
-          auto_mmproj: bool = True, free_ram: bool | None = None) -> dict[str, Any]:
+          auto_mmproj: bool = True, free_ram: bool | None = None,
+          lora: list[str] | str | None = None) -> dict[str, Any]:
     """Start llama-server in the background. Returns state dict with ok/pid/command/log.
 
     With wait=True and resilient=True a failed start is diagnosed from the log
@@ -376,7 +383,7 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
     for attempt in range(attempts):
         cmd = build_command(engine_dir, cur_plan, cfg, port, host, cur_ctx, extra, api_key,
                             mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja,
-                            vision=use_vision, disable_flags=disable)
+                            vision=use_vision, disable_flags=disable, lora=lora)
         env = os.environ.copy()
         env["PATH"] = str(Path(engine_dir)) + os.pathsep + env.get("PATH", "") if Path(engine_dir).is_dir() else env.get("PATH", "")
         if not IS_WIN:
@@ -414,7 +421,7 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
             "command": cmd, "log": str(log_file), "api_key": api_key or None, "api_key_set": bool(api_key),
             "parallel": par, "embeddings": bool(emb), "mmproj": str(mmproj) if mmproj else None,
             "url": f"http://{host}:{port}", "recovery": list(recovery), "attempts": attempt + 1,
-            "ram_clean": ram_clean,
+            "ram_clean": ram_clean, "lora": ([lora] if isinstance(lora, str) else list(lora or [])),
         }
         _write_state(st)
         if not wait:

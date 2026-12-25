@@ -62,7 +62,12 @@ jobs:
           KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn teach "Lead with the direct answer, then add detail." --json > /dev/null
           KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn diff --json > /dev/null
           KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn undo --json > /dev/null
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train status --json > train.json
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train explain --json > /dev/null
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train setup --dry-run --json > /dev/null
+          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train list --json > /dev/null
           python -c "import json;d=json.load(open('learn.json',encoding='utf-8'));print('learn version:',d['version'],'skills:',d['skill_count'])"
+          python -c "import json;d=json.load(open('train.json',encoding='utf-8'));print('train adapters:',d['adapters'],'runtime ready:',d['venv_ready'])"
       - name: Build Linux packages (deb, Arch, rpm, tarball)
         if: runner.os == 'Linux'
         shell: bash

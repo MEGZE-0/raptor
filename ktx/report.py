@@ -46,6 +46,19 @@ def _learning_summary(cfg: Any) -> dict[str, Any]:
         return {"error": str(e)}
 
 
+def _training_summary(cfg: Any) -> dict[str, Any]:
+    """Compact fine-tuning adapter status for the report (best effort)."""
+    try:
+        from . import finetune
+        st = finetune.status_dict(cfg)
+        lt = st.get("latest") or {}
+        return {"adapters": st.get("adapters", 0), "active": st.get("active") or [],
+                "venv_ready": bool(st.get("venv_ready")), "python": st.get("python"),
+                "latest": lt or None, "revert": "ktx train off"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e), "adapters": 0, "active": []}
+
+
 def build_report(cfg: Config, profile: Any = None, models: list[Any] | None = None,
                  ctx: int | None = None, kv: str | None = None, with_doctor: bool = True,
                  quick: bool = True) -> dict[str, Any]:
@@ -93,6 +106,7 @@ def build_report(cfg: Config, profile: Any = None, models: list[Any] | None = No
         "benchmarks": benchstore.load_benchmarks(),
         "disk_probe": diskbench.load_probe() or None,
         "learning": _learning_summary(cfg),
+        "training": _training_summary(cfg),
     }
     if with_doctor:
         try:
@@ -188,6 +202,22 @@ def render_html(rep: dict[str, Any]) -> str:
             f"gain {f'{gain:+.1f}' if isinstance(gain, (int, float)) else '—'} · "
             f"before/after: ktx learn diff · revert: ktx learn undo") + "</p>")
 
+    tr = rep.get("training") or {}
+    train_html = ""
+    if tr and not tr.get("error"):
+        lt = tr.get("latest") or {}
+        act = tr.get("active") or []
+        act_s = ", ".join(f"{a.get('family')} → {a.get('adapter')}" for a in act) if act else "none"
+        latest_s = "—"
+        if lt:
+            latest_s = (f"{lt.get('id')} · {lt.get('status')}"
+                        + (f" · eval Δ {lt.get('gain'):+.2f}" if isinstance(lt.get('gain'), (int, float)) else "")
+                        + (" · GGUF" if lt.get("gguf") else ""))
+        train_html = ("<h2>Fine-tuning adapters</h2><p class='sub'>" + _e(
+            f"{tr.get('adapters', 0)} adapter(s) · active: {act_s} · latest: {latest_s} · "
+            f"training runtime: {'ready' if tr.get('venv_ready') else 'not set up (ktx train setup)'} · "
+            f"detach: ktx train off") + "</p>")
+
     return ("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>KineT-rex Super report · {_e(hw.get('host'))}</title><style>{_CSS}</style></head><body><main>"
             f"<h1>KINETREX · SUPER — MACHINE REPORT</h1><p class='sub'>v{_e(rep.get('version'))} · generated {_e(rep.get('generated'))} UTC · "
@@ -195,7 +225,7 @@ def render_html(rep: dict[str, Any]) -> str:
             f"<div class='cards'>{card_html}</div>"
             f"<h2>Models &amp; placement (ctx {_e((rep.get('settings') or {}).get('ctx'))} · KV {_e((rep.get('settings') or {}).get('kv'))})</h2>"
             "<p class='sub'>Speed values are analytical estimates unless marked measured (llama-bench via <code>ktx bench</code> / <code>ktx qualify</code>).</p>"
-            f"{model_table}{bench_html}{probe_html}{learn_html}{doctor_html}"
+            f"{model_table}{bench_html}{probe_html}{learn_html}{train_html}{doctor_html}"
             "<footer>Generated offline by ktx — no external assets, fonts or scripts. Embedded KineT-rex TUI modules: Apache-2.0.</footer>"
             "</main></body></html>")
 

@@ -14,7 +14,7 @@
 # you fork or move the project.
 
 pkgname=ktx
-pkgver=2.2.0
+pkgver=2.3.0
 _pkgrel=1
 pkgrel=$_pkgrel
 pkgdesc="KineT-rex Super (ktx) - local LLM cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)"

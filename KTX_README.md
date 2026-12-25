@@ -1,8 +1,8 @@
-# KineT-rex Super (`ktx`) 2.2.0
+# KineT-rex Super (`ktx`) 2.3.0
 
-A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog, self-learning harness and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog, self-learning harness, optional LoRA fine-tuning layer and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
-The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, markdown/code renderer, RAM cleaner, search, console input) are kept intact and reused. Everything new lives in the `ktx/` package, which is pure Python (standard library only at runtime; `psutil` and `pillow` are optional extras and are bundled in the single-file builds).
+The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, markdown/code renderer, RAM cleaner, search, console input) are kept intact and reused. Everything new lives in the `ktx/` package, which is pure Python (standard library only at runtime; `psutil` and `pillow` are optional extras and are bundled in the single-file builds). Fine-tuning dependencies (PyTorch, transformers, PEFT, bitsandbytes) live only in an optional separate trainer virtualenv created by `ktx train setup` — never in the base runtime or the single-file binary.
 
 > **What this is — and is not.** KineT-rex Super does not ship an inference engine. It discovers and drives `llama-server` / `llama.cpp` binaries you already have (CUDA, Vulkan, Metal, HIP, SYCL or CPU) and gives them a better cockpit: model scanning, VRAM/RAM placement planning, real measured benchmarking, lifecycle management, diagnostics, memory and disk tools, model downloads and a dashboard. Upstream KineT-rex's proprietary native runtime is closed-source and is not part of this repository; if it is the only engine installed it is used as a last-resort fallback.
 
@@ -22,7 +22,8 @@ The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, ma
 | Server lifecycle | `kinetrex serve` | `ktx serve / stop / ps` built from the plan, waits for `/health`, PID/state tracking, logs, `--auth` API keys (saved `serve.key`, rotation), `--parallel`, `--jinja`, `--mmproj`, `--embeddings`, automatic safe RAM clean before launch, failure diagnosis with flag-drop / GPU-layer / context retries |
 | Chat | full TUI | `ktx chat` reuses the upstream TUI against the managed server (plus `/exit`, `/help`, …), `--plain`, sessions, thinking toggles, offline search, attach mode; bare `ktx <model>` is shorthand |
 | One-shot prompts | — | `ktx run "prompt" [--attach image ...] [--json]`: starts the planned server if needed, sends one chat completion, strips thinking tags by default |
-| Self-learning harness | none | `ktx run` scores each answer (0–100), can rewrite a stronger final answer from a plain draft, extracts one reusable lesson from the local model, saves it as a skill in a versioned prompt playbook, injects the playbook into later prompts, prints before → after with a rolling "smart rate", and lets you `ktx learn undo` / `revert <version>` at any time. No model weights are trained |
+| Self-learning harness | none | `ktx run` scores each answer (0–100), can rewrite a stronger final answer from a plain draft, extracts one reusable lesson from the local model, saves it as a skill in a versioned prompt playbook, injects the playbook into later prompts, prints before → after with a rolling "smart rate", and lets you `ktx learn undo` / `revert <version>` at any time. `ktx learn` itself does not train weights |
+| Fine-tuning layer | none | Optional `ktx train` (2.3): export scored journal tasks to SFT/DPO JSONL (`ktx learn export`), create a separate trainer venv (`ktx train setup`), train a PEFT LoRA / 4-bit QLoRA adapter on a local Hugging Face model (`ktx train run`), score base vs adapter on held-out prompts, convert to GGUF and attach through `llama-server --lora` only when the eval gate passes (`ktx train use` / `off` / `remove` / `eval`). Base weights are never modified; the base `ktx` binary stays stdlib |
 | Web UI | none in the open layer | `ktx dashboard`: local JSON API + `/console` control panel; serves `MODEL-ATLAS.html` at `/`; measured speeds in `/api/models` |
 | Reports | — | `ktx report`: self-contained offline HTML (or JSON) with hardware, settings, per-model plans, benchmarks, disk probe, doctor findings |
 | Model atlas | static HTML | `MODEL-ATLAS.html` gains an optional "KTX live" pill showing RAM/GPU/server and one-click RAM preview/clean + doctor, only when the dashboard answers; stays fully offline otherwise |
@@ -63,10 +64,10 @@ On a Linux build host with `dist/ktx` already built:
 ```bash
 bash packaging/linux/build-packages.sh
 # -> dist/packages/
-#    ktx_2.2.0-1_amd64.deb
-#    ktx-2.2.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
-#    ktx-2.2.0-1.x86_64.rpm             (when rpmbuild is installed)
-#    ktx-2.2.0-linux-x64.tar.gz         (portable)
+#    ktx_2.3.0-1_amd64.deb
+#    ktx-2.3.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
+#    ktx-2.3.0-1.x86_64.rpm             (when rpmbuild is installed)
+#    ktx-2.3.0-linux-x64.tar.gz         (portable)
 ```
 
 - `packaging/linux/mkpkg.py` builds the deb and Arch package with the Python standard library alone (pure-Python `ar` writer, control/data tarballs, `.PKGINFO`); it needs no `dpkg-deb`, `makepkg` or root.
@@ -103,7 +104,7 @@ Convenience installers that copy the built binary into your user profile:
 
 ```text
 $ ktx home
-  KINET-REX · SUPER  v2.2.0
+  KINET-REX · SUPER  v2.3.0
   Machine Windows 10 · AMD Ryzen 5 5600X 6-Core Processor (12 threads) · 15.9 GB RAM (7.2 GB free)
   GPU     NVIDIA GeForce RTX 3060 · 12.0 GB VRAM (10.8 GB free)
   Disk    USB-SSD · 51.2 GB free · J:\ai model from windwos\local-models
@@ -132,6 +133,10 @@ ktx run "Explain MoE routing in two sentences" --json   # one-shot prompt agains
 ktx learn status                          # learned playbook version, smart rate, switches
 ktx learn diff                            # before → after of the last learned change
 ktx learn undo                            # revert the last learned change anytime
+ktx learn export --out ./my-dataset       # SFT/DPO JSONL from the scored journal (+ eval_prompts.jsonl)
+ktx train setup --dry-run                 # optional trainer venv plan (run without --dry-run once)
+ktx train run --model "J:/models/Qwen2.5-Coder-3B-Instruct" --dry-run   # LoRA plan, nothing trained
+ktx train list                            # adapters, eval gate result, activation state
 ktx chat                                 # terminal TUI against the managed server
 ktx dashboard                            # http://127.0.0.1:8095/  (atlas + /console + API)
 ktx report --open                        # self-contained HTML report of the machine
@@ -151,12 +156,13 @@ ktx stop
 | `ktx doctor [--json] [--quick] [--disk] [--disk-mb N] [--strict] [-v/--verbose]` | Diagnostics with grouped findings and suggested fixes. `--disk` writes a temporary file to the model folder, measures sequential + random read speed, saves the probe for the planner and warns below 120 MB/s read |
 | `ktx ram status\|top\|plan\|clean\|log [--json]` | Memory status, top processes by working set, safe-clean plan, clean, JSONL history |
 | `ktx ram clean [--dry-run] [--safe\|--full\|--deep] [--mode safe\|full\|deep] [--min-mib N]` | Trim working sets. Default/`--safe`: only your own user-mode apps, no elevation. `--full`: elevated full clean on Windows (~RAMMap Empty menu); on Linux only `sync` unless combined with `--deep` as root. `--deep`: full plus standby/page-cache purge (Linux: writes `3` to `/proc/sys/vm/drop_caches` when root; without root it reports that root is needed) |
-| `ktx serve [model] [--ctx N] [--kv ...] [--port P] [--host H] [--auth [KEY]] [--api-key K] [--new-key] [--parallel N] [--jinja\|--no-jinja] [--mmproj FILE] [--vision\|--no-vision] [--embeddings] [--no-free-ram] [--dry-run] [--print-only] [--wait] [--timeout S] [--force] [-- extra llama-server flags]` | Start `llama-server` in the background using the planner's flags; refuses unsupported placements unless `--force`. See [Server flags and recovery](#server-flags-and-recovery) |
+| `ktx serve [model] [--ctx N] [--kv ...] [--port P] [--host H] [--auth [KEY]] [--api-key K] [--new-key] [--parallel N] [--jinja\|--no-jinja] [--mmproj FILE] [--vision\|--no-vision] [--embeddings] [--lora FILE] [--no-lora] [--no-free-ram] [--dry-run] [--print-only] [--wait] [--timeout S] [--force] [-- extra llama-server flags]` | Start `llama-server` in the background using the planner's flags; refuses unsupported placements unless `--force`. `--lora FILE` passes a GGUF adapter to `llama-server --lora`; without it the active adapter for the selected model's family is attached when `adapter.gguf` exists, and `--no-lora` disables that auto-attach. See [Server flags and recovery](#server-flags-and-recovery) and [Fine-tuning layer](#fine-tuning-layer-ktx-train) |
 | `ktx stop` | Stop the managed server (graceful, then kill process tree) |
 | `ktx ps [--json]` | Managed server state and health |
 | `ktx chat [model] [--ctx N] [--kv ...] [--attach [PORT]] [--api-key K] [--auto-stop] [--no-free-ram] [--plain] [--no-anim] [--inline] [--no-mouse] [--session NAME] [--show-thinking\|--hide-thinking] [--offline\|--no-search] [--no-save] [--deep] [--vision\|--no-vision] [--port P] [--host H]` (alias `ktx c`) | Start the server if needed, then open the upstream KineT-rex chat TUI. `--plain` disables the full-screen UI; `--attach` uses a running server (bare = saved state's host/port or config); `--auto-stop` stops the server when chat exits; `ktx <model>` is shorthand for `ktx chat <model>` |
-| `ktx run [prompt ...] [--model M] [--ctx N] [--kv ...] [--max-tokens N] [--temperature F] [--system S] [--think] [--attach IMAGE ...] [--attach-server PORT] [--api-key K] [--no-start] [--auto-stop] [--no-free-ram] [--timeout S] [--json] [--no-learn] [--enhance\|--no-enhance] [--no-reflect] [--explain]` | One-shot prompt. Uses the prompt arguments or stdin; starts the planned server when nothing healthy is running on the port (stopping a server that serves a different model first); thinking is disabled by default and any think blocks are stripped from `content` (use `--think` to keep them and show `reasoning` separately); `--attach` sends images as data URIs (needs a vision model + mmproj); output can be JSON with `content`, `reasoning`, `usage`, `timings` and `learning` (when enabled). With learning on (default) each task is scored, optionally rewritten from a plain draft with the learned playbook (the higher-scoring answer is kept), one lesson is extracted, the playbook is updated and a dim before/after footer is printed on stderr. `--no-learn` disables everything for that call; `--no-enhance` skips the rewrite; `--no-reflect` records without asking for a lesson; `--explain` adds lesson detail. The server keeps running unless `--auto-stop` |
-| `ktx learn [status\|explain\|history\|log\|show V\|diff [FROM [TO]]\|skills\|teach TEXT\|forget SKILL\|undo\|revert V\|reset --yes\|train [--dry-run]\|enable\|disable] [--json]` | Self-learning harness control: inspect the versioned playbook and smart rate, see before/after diffs, add/reinforce (`teach`), remove (`forget`), undo the last change, revert any earlier version, reset, or consolidate skills offline (`train`). See [Self-learning harness](#self-learning-harness-ktx-learn) |
+| `ktx run [prompt ...] [--model M] [--ctx N] [--kv ...] [--max-tokens N] [--temperature F] [--system S] [--think] [--attach IMAGE ...] [--attach-server PORT] [--api-key K] [--no-start] [--auto-stop] [--no-lora] [--no-free-ram] [--timeout S] [--json] [--no-learn] [--enhance\|--no-enhance] [--no-reflect] [--explain]` | One-shot prompt. Uses the prompt arguments or stdin; starts the planned server when nothing healthy is running on the port (stopping a server that serves a different model first; when it starts the server, the active LoRA adapter for the model is attached unless `--no-lora` is passed). Thinking is disabled by default and any think blocks are stripped from `content` (use `--think` to keep them and show `reasoning` separately); `--attach` sends images as data URIs (needs a vision model + mmproj); output can be JSON with `content`, `reasoning`, `usage`, `timings` and `learning` (when enabled). With learning on (default) each task is scored, optionally rewritten from a plain draft with the learned playbook (the higher-scoring answer is kept), one lesson is extracted, the playbook is updated and a dim before/after footer is printed on stderr. `--no-learn` disables everything for that call; `--no-enhance` skips the rewrite; `--no-reflect` records without asking for a lesson; `--explain` adds lesson detail. The server keeps running unless `--auto-stop` |
+| `ktx learn [status\|explain\|history\|log\|show V\|diff [FROM [TO]]\|skills\|teach TEXT\|forget SKILL\|undo\|revert V\|reset --yes\|train [--dry-run]\|export [--out DIR] [--format sft\|dpo\|both] [--min-score N] [--val-fraction F]\|enable\|disable] [--json]` | Self-learning harness control: inspect the versioned playbook and smart rate, see before/after diffs, add/reinforce (`teach`), remove (`forget`), undo the last change, revert any earlier version, reset, consolidate skills offline (`train`), or export the scored journal as SFT/DPO JSONL datasets with a held-out split (`export`, default `train/datasets/<stamp>/`). See [Self-learning harness](#self-learning-harness-ktx-learn) and [Fine-tuning layer](#fine-tuning-layer-ktx-train) |
+| `ktx train [status\|list\|run\|use ID\|off [ID]\|remove ID --yes\|eval [ID]\|setup\|explain] [options] [--json]` | Optional LoRA fine-tuning layer: `setup` creates a separate trainer venv (PyTorch/transformers/PEFT/bitsandbytes); `run --model <HF dir or hub id> [--data DIR] [--dry-run]` trains an adapter from the latest (or auto-exported) dataset, scores base vs adapter on held-out prompts, converts it to GGUF and activates it only if the eval gate passed (`--force` on `use` overrides); `list`/`status`/`eval` inspect adapters, `use`/`off` attach/detach, `remove ID --yes` deletes. Tunables: `--epochs`, `--lora-r`, `--lora-alpha`, `--lr`, `--max-seq`, `--batch`, `--grad-accum`, `--seed`, `--eval-prompts`, `--min-gain`, `--min-score`, `--val-fraction`, `--no-4bit`, `--merge`, `--no-gguf`, `--torch-index`. See [Fine-tuning layer](#fine-tuning-layer-ktx-train) |
 | `ktx pull [name] [--list] [--dest DIR] [--file PATH ...] [--include GLOB ...] [--revision REF] [--token T] [--dry-run] [--no-verify] [--no-resume] [--force] [--json]` | Download a preset id (see `--list`) or any Hugging Face `owner/repo`; resumable, SHA-256 verified, writes `ktx-pull.json`. See [Model catalog and downloads](#model-catalog-and-downloads) |
 | `ktx verify [model] [--hash] [--json]` | Structural check of every model (or one): file/shard presence, GGUF header parse, safetensors header length/JSON, zero-byte files, `ktx-pull.json` size. `--hash` also computes whole-file SHA-256 and compares it with the manifest. Exit 1 when problems are found |
 | `ktx dedupe [--apply\|--hardlink] [--deep] [--json]` | Find byte-identical model files (size + sampled fingerprint first/middle/last MiB; full SHA-256 with `--deep`) and, with `--apply`, replace duplicates with hardlinks to the kept copy (same volume only; never deletes the last copy). Default is a dry run |
@@ -182,6 +188,7 @@ Model lookup accepts an exact id, a path, a folder name, or a case-insensitive s
 - `--jinja` / `--no-jinja` — pass `--jinja` (config `jinja`, default true) so chat templates and tool/reasoning parsers work.
 - `--mmproj FILE` — explicit vision projector. By default the planner auto-pairs `mmproj*.gguf` next to a vision/LLM model (`roles.find_mmproj_for_plan`), and `--no-vision` disables the projector (config `vision`).
 - `--embeddings` — add `--embeddings`; automatically enabled for models classified as `embedding`.
+- `--lora FILE` — pass `--lora <file>` to `llama-server` (repeatable at the API/command level). Without an explicit file, `ktx serve` auto-attaches the active adapter for the selected model's family when `train/active.json` maps a family to an adapter that has an existing `adapter.gguf`; `--no-lora` disables auto-attach. `ktx run` resolves the same active adapter when it starts a server (it does not change the command of a server that is already running). See [Fine-tuning layer](#fine-tuning-layer-ktx-train).
 - `--no-free-ram` — skip the silent safe RAM clean before launch. By default (`config free_ram_on_launch`, true) `serve` runs `ramtool.clean(mode="safe", dry_run=False, allow=cfg.ram.allow, min_mib=16)` before starting, and records the freed MiB in state (`ram_clean`).
 - `--load-mode mmap` is added for `mmap` placements; `-ngl` is set to the planned layer count (`-ngl 0` for CPU/unsupported plans).
 
@@ -289,9 +296,53 @@ Config (`learn`): `enabled` (true), `inject` (true), `enhance` (true), `reflect`
 
 Honest limits: the weights and base model are untouched, so "smarter" means better-prompted answers from the same model; the quality score is heuristic; enhancement and reflection add 2 extra model calls per `ktx run` (skip with `--no-enhance` / `--no-reflect` or `--no-learn`); lessons come from the local model itself and can be wrong — review with `ktx learn skills`, drop bad ones with `forget`, and revert freely. `ktx learn` works offline; the dashboard exposes `/api/learn` and `ktx report` includes the learning summary.
 
+## Fine-tuning layer (`ktx train`)
+
+2.3 adds an optional, separate LoRA fine-tuning path for when prompt-playbook learning is not enough. `ktx` still never imports torch or trains in-process: `ktx train run` writes a standalone trainer script (`train/peft_trainer.py`) and launches it with a training Python (by default a dedicated venv under `train/venv`). The base `ktx` runtime and frozen binary remain pure stdlib; PyTorch, transformers, PEFT and bitsandbytes (~5 GB, more with CUDA PyTorch) exist only in that optional venv.
+
+Pipeline:
+
+1. **Journal** — `ktx run` (learning enabled) appends scored tasks to `learn/tasks.jsonl`, including the plain draft and whether the refined final replaced it.
+2. **Export (`ktx learn export`)** — writes SFT rows `{"messages": [user, assistant]}` and DPO rows `{"prompt": [user], "chosen": final, "rejected": draft}`. Empty answers, refusals, tasks below `--min-score` (default `train.min_score` 50) and duplicate rows are skipped; a DPO pair is only written when the refined final beat the draft and the draft was not kept (`enhance` on). Rows are split by a deterministic hash into `*_train.jsonl` / `*_val.jsonl` (`--val-fraction`, default 0.1; when fewer than two rows exist there is no validation split), and held-out prompts go to `eval_prompts.jsonl` (up to 200). `--format sft|dpo|both` (default both), `--out DIR` (default `train/datasets/<stamp>/`); `meta.json` records counts and skip reasons. `ktx train run` needs an SFT file, so export at least SFT (or use the default `both`). DPO files are for external DPO trainers — the bundled trainer trains SFT only.
+3. **Setup (`ktx train setup`)** — one-time creation of the optional trainer venv: `python -m venv <train.venv>` then pip installs `torch`, `transformers>=4.40`, `peft>=0.10`, `accelerate>=0.30`, `bitsandbytes>=0.43`, `safetensors`, `sentencepiece`, `protobuf`, `gguf` and `huggingface_hub`. `--dry-run` prints the commands and installs nothing. A plain `pip install torch` may fetch a CPU-only wheel; pass `--torch-index URL` (for example `https://download.pytorch.org/whl/cu124`) to install a CUDA build matching your driver/Python. Set `train.venv` to a roomy drive before setup if your system drive is small, or point `train.python` at an existing interpreter (no venv is created then). Logs go to `train/runs/setup-*.log`.
+4. **Train, evaluate, convert (`ktx train run`)** —
+   - **Dataset**: `--data DIR` (or any file inside it), otherwise the newest `train/datasets/*` containing `sft_train.jsonl`, otherwise an automatic export from the journal (`--min-score`, `--val-fraction`).
+   - **Base model**: `--model` or `train.base_model` — a local Hugging Face safetensors folder (`config.json` + weights) or a Hugging Face hub id. GGUF files cannot be fine-tuned here.
+   - **Trainer**: PEFT LoRA on all linear layers (defaults `lora_r` 16, `lora_alpha` 32, `lr` 0.0002, 3 epochs, `max_seq` 1024, batch 1 × 8 gradient accumulation, seed 42) with 4-bit nf4 QLoRA via bitsandbytes when CUDA is available; `--no-4bit` selects 16-bit LoRA instead. The loss is masked to answer tokens and the schedule is cosine. Output: `adapter_config.json` + `adapter_model.safetensors` under `train/adapters/<id>/`. `--merge` additionally saves merged HF weights in `merged/` (large). Without CUDA it falls back to CPU fp32, which is only useful for a tiny smoke test.
+   - **Eval gate**: the trainer generates answers for the `eval_prompts.jsonl` prompts (up to `train.eval_prompts`, default 12; temperature 0.7, top-p 0.9, max 256 new tokens) with the base model and with the adapter, saving `eval_generations.json`. `score_eval` scores both sides with the same heuristic as `ktx learn`; the adapter is auto-activated only if `adapter_mean >= base_mean + train.min_gain` (default +1.0 quality point). Missing or unusable generations are a failed gate, not a pass.
+   - **GGUF conversion**: `convert_lora_to_gguf.py` from llama.cpp turns the PEFT adapter into `adapter.gguf` so `llama-server --lora` can load it. The converter source is taken from `train/llama.cpp` (or `KTX_LLAMA_SRC`); on first use the llama.cpp master source archive is downloaded there (network needed once). A conversion failure is non-fatal: the adapter stays saved and evaluated but simply has no GGUF.
+   - **Activation**: a passing adapter is recorded in `train/active.json` as `base-model family → adapter id` (for example `qwen25coder3b`, derived from the model folder/hub name up to its size token, matching GGUF names such as `Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf`).
+5. **Use / detach** — when `ktx serve` or `ktx run` (if it has to start a server) launches `llama-server` for a matching model, the active adapter's `adapter.gguf` is passed as `--lora <file>`; `--no-lora` opts out and `--lora FILE` names one explicitly. `ktx train off [ID]` detaches (one adapter or all) instantly, and the base model files are never modified. `ktx train remove ID --yes` deletes the adapter directory.
+
+```bash
+ktx config --set train.venv=D:/ktx-train-venv          # optional: keep ~5 GB+ off a small system drive
+ktx learn export --out D:/ktx-data/run1                # SFT + DPO JSONL + eval prompts from the journal
+ktx learn export --format sft --min-score 60           # defaults to train/datasets/<stamp>/
+ktx train setup --dry-run                              # show the venv / pip commands
+ktx train setup --torch-index https://download.pytorch.org/whl/cu124
+ktx train run --model "D:/models/Qwen2.5-Coder-3B-Instruct" --dry-run   # plan + exact trainer command
+ktx train run --model "D:/models/Qwen2.5-Coder-3B-Instruct"             # train, gate, convert, activate on pass
+ktx train run --data D:/ktx-data/run1 --epochs 2 --lora-r 8 --min-gain 1.5
+ktx train list                                         # adapters, eval delta, gate pass/fail, GGUF, ACTIVE
+ktx train status                                       # runtime, active mappings, latest adapter, files
+ktx train use <id> [--force] [--min-gain N]            # check the saved gate and activate (or force)
+ktx train eval [<id>]                                  # rescore saved generations with the current scorer
+ktx train off [<id>]                                   # detach one adapter, or all (base model untouched)
+ktx train remove <id> --yes                            # delete adapter files (asks for --yes)
+ktx train explain                                      # short self-description
+```
+
+`ktx train run` never installs packages; if no trainer Python exists it fails at stage `setup` with the hint `ktx train setup`. `ktx train use` reads the saved eval: it refuses with `no_eval` when there are no generations or `failed` when the delta is below `min_gain`, unless `--force` is given. `ktx train eval` rewrites `eval_scores.json` and `meta.json` with today's scorer; re-run `ktx train use <id>` afterwards.
+
+Files under `~/.kinetrex-super/train/` (or `KTX_HOME`): `datasets/<stamp>/` (`sft_{train,val}.jsonl`, `dpo_{train,val}.jsonl`, `eval_prompts.jsonl`, `meta.json`), `adapters/<id>/` (`adapter_config.json`, `adapter_model.safetensors`, `meta.json`, `result.json`, `eval_generations.json`, `eval_scores.json`, `adapter.gguf`, optional `merged/`), `active.json` (family → adapter id), `peft_trainer.py`, `runs/*.log`, `llama.cpp/`.
+
+Config (`train`): `venv` `""` (empty = `<home>/train/venv`), `python` `""` (existing interpreter; skips the venv), `base_model` `""` (default `--model`), `backend` `"peft"` (only supported backend), `epochs` 3 (1–50), `lora_r` 16 (1–256), `lora_alpha` 32 (1–512), `lr` 0.0002 (1e-7–0.1), `max_seq` 1024 (128–65536), `batch` 1 (1–64), `grad_accum` 8 (1–256), `min_score` 50 (0–100), `val_fraction` 0.1 (0–0.5), `min_gain` 1.0 (0–100), `eval_prompts` 12 (1–200), `load_in_4bit` true, `seed` 42, `merge` false. Example: `ktx config --set train.epochs=2 --set train.load_in_4bit=false`. `ktx report` includes a `training` summary, the HTML report a "Fine-tuning adapters" section, and the dashboard exposes `GET /api/train`.
+
+Honest limits: the test suite stubs the trainer subprocess — no real GPU training was executed as part of it. Real fine-tuning needs a CUDA PyTorch install in the trainer venv (see `--torch-index`), a locally available Hugging Face base model (or hub access) and enough VRAM/disk; CPU fp32 training is only a smoke test. The bundled trainer is SFT + LoRA only (no DPO loss, no full fine-tuning, only backend `peft`), and DPO export is provided for external trainers. The eval gate is a heuristic guardrail scored on a handful of prompts (possibly in-domain when the journal is tiny), not a guarantee of quality — inspect `eval_generations.json` / `eval_scores.json` and keep `ktx train off` handy. GGUF conversion depends on llama.cpp's converter supporting the architecture and needs one network download unless `KTX_LLAMA_SRC` points at a checkout. `llama-server` must support `--lora` for the model architecture; an adapter without `adapter.gguf` can be active in `active.json` but will not be attached. Nothing here modifies the base model or `tools/kinetrex/`.
+
 ## Report (`ktx report`)
 
-`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status, the self-learning summary (`learning`: version, skills, tasks, smart rate, baseline, gain, enabled, revert hint) and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
+`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status, the self-learning summary (`learning`: version, skills, tasks, smart rate, baseline, gain, enabled, revert hint), the fine-tuning summary (`training`: adapters, active mappings, latest adapter with eval delta/pass, trainer runtime ready, revert hint) and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
 
 ## How the planner decides
 
@@ -351,6 +402,7 @@ Binds to `127.0.0.1:8095` by default (`dashboard_port`). No third-party dependen
 | `/api/ram/clean` | POST | `{dry_run: true}` preview; `{dry_run: false}` safe clean. Never elevates |
 | `/api/server` | GET | Managed server status (never includes the API key) |
 | `/api/learn` | GET | Self-learning status: playbook version, skills, smart rate, switches, task count, files |
+| `/api/train` | GET | Fine-tuning status: adapters, active family → adapter mappings, latest adapter (eval delta, gate, GGUF, activation), trainer runtime, files |
 | `/api/server/start` | POST | `{model, ctx, kv, port?}` — resolves the model and starts `llama-server` in the background with the configured parallel/jinja/vision settings |
 | `/api/server/stop` | POST | Stops the managed server |
 | `/api/chat` | POST | Proxies `messages` (and optional `max_tokens`, `temperature`, …) to the running server's `/v1/chat/completions` |
@@ -395,8 +447,17 @@ Config file: `~/.kinetrex-super/config.json` (override the folder with `KTX_HOME
 | `learn.max_skills` | `24` | Maximum skills kept in the playbook (1–200); weakest pruned |
 | `learn.max_prompt_chars` | `1400` | Character budget for the injected playbook block (200–8000) |
 | `learn.rate_window` | `20` | Rolling window for the smart rate (3–200) |
+| `train.venv` / `train.python` | `""` / `""` | Optional trainer environment: venv directory (empty = `<home>/train/venv`) or an existing Python interpreter (skips venv creation) |
+| `train.base_model` | `""` | Default base model for `ktx train run`: local Hugging Face safetensors folder or hub id |
+| `train.backend` | `peft` | Trainer backend; only `peft` (embedded LoRA/QLoRA script) is supported |
+| `train.epochs` / `train.lora_r` / `train.lora_alpha` | `3` / `16` / `32` | Training epochs (1–50), LoRA rank (1–256), LoRA alpha (1–512) |
+| `train.lr` / `train.max_seq` / `train.seed` | `0.0002` / `1024` / `42` | Learning rate (1e-7–0.1), max sequence length (128–65536), random seed |
+| `train.batch` / `train.grad_accum` | `1` / `8` | Per-device batch (1–64) × gradient accumulation (1–256) |
+| `train.min_score` / `train.val_fraction` | `50` / `0.1` | Export threshold for task quality (0–100) and deterministic validation split (0–0.5) |
+| `train.min_gain` / `train.eval_prompts` | `1.0` / `12` | Eval gate: required adapter quality delta over base (0–100) and held-out prompts compared (1–200) |
+| `train.load_in_4bit` / `train.merge` | `true` / `false` | 4-bit QLoRA via bitsandbytes on CUDA (false = 16-bit LoRA) / also save merged HF weights under `adapters/<id>/merged` |
 
-Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separated), `KTX_CTX`, `KTX_KV`, `KTX_PORT`, `KTX_HOME`, `KTX_ATLAS`, `KTX_API` (atlas bridge), `KTX_HF_ENDPOINT` (Hugging Face base URL), `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` (download tokens), `SOURCE_DATE_EPOCH` (reproducible package builds), `NO_COLOR`. Upstream UI variables (`KT_UI`, etc.) are honoured by `ktx chat`.
+Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separated), `KTX_CTX`, `KTX_KV`, `KTX_PORT`, `KTX_HOME`, `KTX_ATLAS`, `KTX_API` (atlas bridge), `KTX_HF_ENDPOINT` (Hugging Face base URL), `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` (download tokens), `KTX_LLAMA_SRC` (existing llama.cpp checkout for `convert_lora_to_gguf.py`), `SOURCE_DATE_EPOCH` (reproducible package builds), `NO_COLOR`. Upstream UI variables (`KT_UI`, etc.) are honoured by `ktx chat`.
 
 Model discovery order: `--models-dir` (API) → `KTX_MODELS_DIR` → `./local-models` walking up from cwd → `<home>/models`; plus `KTX_MODELS_EXTRA`, `model_roots` from config, and sibling workspace folders (`agentic-coding`, `coding`, `cybersecurity`, `general-and-summarization`, `image`, `video`, `sound`, `qwen4-bundle`) when present. Zero-byte files and `blobs`/`refs` cache folders are ignored; multi-shard files are grouped; safetensors folders are summarised as one entry. Scan results are cached under the ktx home.
 
@@ -424,6 +485,7 @@ Engine discovery order: `engine_dir`/`KTX_ENGINE_DIR` → `<nearest>/engines/*` 
 - `ktx serve` and `ktx chat` need an actual `llama-server` binary and enough memory for the model you pick. Starting a 25 GB model on a 12 GB GPU + 16 GB RAM machine will work only through slow mmap paging.
 - `ktx bench`/`ktx qualify` need `llama-bench` in the selected engine folder; a different engine without it fails with a clear message.
 - `ktx learn` is a prompt/playbook + evaluation harness, not training: weights never change, the quality score is heuristic, and enhancement/reflection add two model calls per `ktx run`. `learn/tasks.jsonl` grows with every learned task (it is plain JSONL; trim it if you want).
+- `ktx train` is optional and never bundled into the base runtime: real training requires installing PyTorch/transformers/PEFT/bitsandbytes into a separate trainer venv (`ktx train setup`, ~5 GB, more for CUDA PyTorch) and a Hugging Face safetensors base model. The included test suite stubs the trainer subprocess and does not run real GPU training. The bundled trainer does SFT LoRA/QLoRA only; DPO JSONL is exported for external trainers. The eval gate compares a small set of held-out prompts using the heuristic scorer, so treat it as a guardrail, not proof of quality. GGUF conversion uses llama.cpp's `convert_lora_to_gguf.py` (auto-downloaded once) and requires `llama-server --lora` support for the architecture.
 
 ## License
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,26 @@ DEFAULTS: dict[str, Any] = {
         "max_skills": 24,
         "max_prompt_chars": 1400,
         "rate_window": 20,    # rolling window for the "smart rate"
+    },
+    "train": {                # fine-tuning layer (ktx train): optional venv, never used by the base runtime
+        "venv": "",           # training virtualenv dir; empty = <home>/train/venv
+        "python": "",         # explicit python with torch/transformers/peft (overrides venv)
+        "base_model": "",     # default HF safetensors dir or hub id for `ktx train run`
+        "backend": "peft",    # trainer backend (peft = embedded QLoRA/LoRA script)
+        "epochs": 3,
+        "lora_r": 16,
+        "lora_alpha": 32,
+        "lr": 0.0002,
+        "max_seq": 1024,
+        "batch": 1,
+        "grad_accum": 8,      # effective batch = batch * grad_accum
+        "min_score": 50,      # export: minimum task quality for SFT/DPO examples
+        "val_fraction": 0.1,  # export: deterministic held-out fraction (also used for the eval gate)
+        "min_gain": 1.0,      # eval gate: activate only if adapter_mean >= base_mean + min_gain
+        "eval_prompts": 12,   # held-out prompts compared base vs adapter after training
+        "load_in_4bit": True, # 4-bit QLoRA (bitsandbytes) on CUDA; falls back to 16-bit/CPU automatically
+        "seed": 42,
+        "merge": False,       # also save a merged HF model under adapters/<id>/merged (large)
     },
 }
 
@@ -117,6 +138,37 @@ class Config:
                 if not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi):
                     self.warnings.append(f"learn.{key}: expected an integer {lo}..{hi}, using {DEFAULTS['learn'][key]}")
                     lc[key] = DEFAULTS["learn"][key]
+        if not isinstance(d.get("train"), dict):
+            self.warnings.append("train: expected an object, using defaults")
+            d["train"] = copy.deepcopy(DEFAULTS["train"])
+        else:
+            tc = d["train"]
+            for key in ("venv", "python", "base_model", "backend"):
+                if not isinstance(tc.get(key), str):
+                    self.warnings.append(f"train.{key}: expected a string, using {DEFAULTS['train'][key]!r}")
+                    tc[key] = DEFAULTS["train"][key]
+            if tc.get("backend") not in ("peft",):
+                self.warnings.append("train.backend: expected 'peft', using 'peft'")
+                tc["backend"] = "peft"
+            for key, lo, hi in (("epochs", 1, 50), ("lora_r", 1, 256), ("lora_alpha", 1, 512),
+                                ("max_seq", 128, 65536), ("batch", 1, 64), ("grad_accum", 1, 256),
+                                ("min_score", 0, 100), ("eval_prompts", 1, 200), ("seed", 0, 2 ** 31 - 1)):
+                v = tc.get(key)
+                if not isinstance(v, int) or isinstance(v, bool) or not (lo <= v <= hi):
+                    self.warnings.append(f"train.{key}: expected an integer {lo}..{hi}, using {DEFAULTS['train'][key]}")
+                    tc[key] = DEFAULTS["train"][key]
+            for key, lo, hi in (("lr", 1e-7, 0.1), ("val_fraction", 0.0, 0.5), ("min_gain", 0.0, 100.0)):
+                v = tc.get(key)
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+                if not ok or not (lo <= float(v) <= hi):
+                    self.warnings.append(f"train.{key}: expected a number {lo}..{hi}, using {DEFAULTS['train'][key]}")
+                    tc[key] = DEFAULTS["train"][key]
+                else:
+                    tc[key] = float(v)
+            for key in ("load_in_4bit", "merge"):
+                if not isinstance(tc.get(key), bool):
+                    self.warnings.append(f"train.{key}: expected true/false, using {DEFAULTS['train'][key]}")
+                    tc[key] = DEFAULTS["train"][key]
 
     def __getitem__(self, key: str) -> Any:
         return self.data.get(key)

@@ -4,7 +4,7 @@ _ktx() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="home models ls list fit doctor ram serve stop ps chat c dashboard web dash engines bench qualify pull run learn verify dedupe gc space report config cfg atlas version service"
+    local cmds="home models ls list fit doctor ram serve stop ps chat c dashboard web dash engines bench qualify pull run learn train verify dedupe gc space report config cfg atlas version service"
 
     if [[ $COMP_CWORD -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "$cmds --version --help" -- "$cur") )
@@ -15,19 +15,26 @@ _ktx() {
     case "$cmd" in
         serve)
             if [[ "$prev" == "--auth" ]]; then return 0; fi
-            COMPREPLY=( $(compgen -W "--ctx --kv --port --host --auth --new-key --api-key --parallel --mmproj --embeddings --vision --no-vision --jinja --no-jinja --no-free-ram --dry-run --print-only --wait --timeout --force" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--ctx --kv --port --host --auth --new-key --api-key --parallel --mmproj --embeddings --lora --no-lora --vision --no-vision --jinja --no-jinja --no-free-ram --dry-run --print-only --wait --timeout --force" -- "$cur") )
             ;;
         chat|c)
             COMPREPLY=( $(compgen -W "--ctx --kv --attach --api-key --auto-stop --no-free-ram --plain --no-anim --inline --no-mouse --session --show-thinking --hide-thinking --offline --no-search --no-save --deep --vision --no-vision" -- "$cur") )
             ;;
         run)
-            COMPREPLY=( $(compgen -W "--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-free-ram --timeout --json --no-learn --enhance --no-enhance --no-reflect --explain" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-lora --no-free-ram --timeout --json --no-learn --enhance --no-enhance --no-reflect --explain" -- "$cur") )
             ;;
         learn)
             if [[ $COMP_CWORD -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "status explain history log show diff skills teach forget undo revert reset train enable disable" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status explain history log show diff skills teach forget undo revert reset train export enable disable" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--json --name --tag --confidence --from --to --yes --dry-run" -- "$cur") )
+                COMPREPLY=( $(compgen -W "--json --name --tag --confidence --from --to --yes --dry-run --out --format --min-score --val-fraction" -- "$cur") )
+            fi
+            ;;
+        train)
+            if [[ $COMP_CWORD -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "status list ls run use off remove rm eval setup explain" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--json --dry-run --model --data --epochs --lora-r --lora-alpha --lr --max-seq --batch --grad-accum --seed --min-gain --eval-prompts --min-score --val-fraction --backend --no-4bit --merge --no-gguf --force --yes --torch-index" -- "$cur") )
             fi
             ;;
         pull)

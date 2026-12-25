@@ -20,7 +20,8 @@ _ktx() {
         'qualify:measure a model and teach the planner the real speed'
         'pull:download a preset or Hugging Face GGUF'
         'run:one-shot prompt'
-        'learn:self-learning harness (status, diff, history, teach, undo/revert)'
+        'learn:self-learning harness (status, diff, history, teach, export, undo/revert)'
+        'train:optional LoRA fine-tuning (setup, run, list, use, off, remove, eval)'
         'verify:check model files and ktx-pull.json manifests'
         'dedupe:find byte-identical model files and hardlink them'
         'gc:clean stale .part downloads, temp files and old logs'
@@ -39,10 +40,11 @@ _ktx() {
     local cmd="${words[2]}"
     local -a opts
     case "$cmd" in
-        serve) opts=(--ctx --kv --port --host --auth --new-key --api-key --parallel --mmproj --embeddings --vision --no-vision --jinja --no-jinja --no-free-ram --dry-run --print-only --wait --timeout --force) ;;
+        serve) opts=(--ctx --kv --port --host --auth --new-key --api-key --parallel --mmproj --embeddings --lora --no-lora --vision --no-vision --jinja --no-jinja --no-free-ram --dry-run --print-only --wait --timeout --force) ;;
         chat|c) opts=(--ctx --kv --attach --api-key --auto-stop --no-free-ram --plain --no-anim --inline --no-mouse --session --show-thinking --hide-thinking --offline --no-search --no-save --deep --vision --no-vision) ;;
-        run) opts=(--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-free-ram --timeout --json --no-learn --enhance --no-enhance --no-reflect --explain) ;;
-        learn) opts=(status explain history log show diff skills teach forget undo revert reset train enable disable --json --name --tag --confidence --from --to --yes --dry-run) ;;
+        run) opts=(--model --ctx --kv --max-tokens --temperature --system --think --attach --attach-server --api-key --no-start --auto-stop --no-lora --no-free-ram --timeout --json --no-learn --enhance --no-enhance --no-reflect --explain) ;;
+        learn) opts=(status explain history log show diff skills teach forget undo revert reset train export enable disable --json --name --tag --confidence --from --to --yes --dry-run --out --format --min-score --val-fraction) ;;
+        train) opts=(status list ls run use off remove rm eval setup explain --json --dry-run --model --data --epochs --lora-r --lora-alpha --lr --max-seq --batch --grad-accum --seed --min-gain --eval-prompts --min-score --val-fraction --backend --no-4bit --merge --no-gguf --force --yes --torch-index) ;;
         pull) opts=(--list --dest --file --include --revision --token --dry-run --no-verify --no-resume --force --json) ;;
         doctor) opts=(--json --quick --disk --disk-mb --strict --verbose) ;;
         bench|qualify) opts=(--ctx --kv --prompt-tokens --gen-tokens --repeat --json --dry-run --no-save) ;;

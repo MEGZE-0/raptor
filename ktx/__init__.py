@@ -6,5 +6,5 @@ This package adds the cross-platform launcher, hardware probe, planner, doctor, 
 tools, local API server wrapper, web dashboard, downloader and build tooling.
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 APP_NAME = "kinetrex-super"

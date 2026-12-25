@@ -478,8 +478,25 @@ def cmd_serve(args, cfg: Config) -> int:
         mmproj = find_mmproj_for_plan(plan)
     embeddings = True if args.embeddings else None
     jinja = args.jinja if args.jinja is not None else bool(cfg.get("jinja", True))
+    lora: list[str] = []
+    if not getattr(args, "no_lora", False):
+        if getattr(args, "lora", None):
+            lp = Path(args.lora).expanduser()
+            if not lp.is_file():
+                _out(paint(f"LoRA adapter file not found: {lp}", "red"))
+                return 1
+            lora = [str(lp)]
+        else:
+            try:
+                from . import finetune as ft
+                ad = ft.active_for_model(m.name, m.path, m.id)
+                if ad and ad.get("gguf") and Path(str(ad["gguf"])).is_file():
+                    lora = [str(ad["gguf"])]
+            except Exception:  # noqa: BLE001
+                lora = []
     common = dict(port=args.port, host=args.host, ctx=ctx, extra=extra, api_key=api_key,
-                  mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja, vision=use_vision)
+                  mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja, vision=use_vision,
+                  lora=(lora or None))
     cmd = srv.build_command(e.dir, plan, cfg, **common)
     if args.dry_run or args.print_only:
         if args.print_only:
@@ -491,6 +508,8 @@ def cmd_serve(args, cfg: Config) -> int:
         _out(f"  placement: {plan['placement']} · {plan['verdict']}")
         if plan.get("note"):
             _out(paint("  note: " + plan["note"], "yellow"))
+        if lora:
+            _out(f"  lora: {lora[0]}")
         if api_key and args.auth is not None:
             _out(f"  api key: {api_key}  (saved in {srv.key_path()})")
         if use_vision and not mmproj:
@@ -520,6 +539,8 @@ def cmd_serve(args, cfg: Config) -> int:
     _out(paint(f"✔ ready · OpenAI-compatible API at {st['url']}/v1 · web UI at {st['url']}/", "green"))
     if st.get("mmproj"):
         _out(paint(f"  vision projector: {Path(str(st['mmproj'])).name}", "dim"))
+    if lora:
+        _out(paint(f"  LoRA adapter: {Path(lora[0]).name}", "dim"))
     if st.get("embeddings"):
         _out(paint("  embeddings mode: POST /v1/embeddings", "dim"))
     if api_key:
@@ -958,8 +979,18 @@ def cmd_run(args, cfg: Config) -> int:
             e = _engine_or_fail(cfg)
             if not e:
                 return 1
+            lora_run: list[str] = []
+            if not getattr(args, "no_lora", False):
+                try:
+                    from . import finetune as ft
+                    ad = ft.active_for_model(m.name, m.path, m.id)
+                    if ad and ad.get("gguf") and Path(str(ad["gguf"])).is_file():
+                        lora_run = [str(ad["gguf"])]
+                except Exception:  # noqa: BLE001
+                    lora_run = []
             st_new = srv.start(e.dir, plan, cfg, port=port, host=host, ctx=ctx, wait=True, timeout=args.timeout,
                                parallel=int(cfg.get("parallel") or 1), vision=getattr(args, "vision", None),
+                               lora=(lora_run or None),
                                free_ram=(False if getattr(args, "no_free_ram", False) else None))
             if not st_new.get("ok"):
                 _out(paint(f"server failed to start: {st_new.get('why') or 'see log ' + str(st_new.get('log'))}", "red"))
@@ -1530,6 +1561,22 @@ def cmd_learn(args, cfg: Config) -> int:
         else:
             _out(lrn.change_report(v0, new["version"], diff))
         return 0
+    if action == "export":
+        from . import finetune as ft
+        min_score = args.min_score if getattr(args, "min_score", None) is not None else float(DEFAULTS["train"]["min_score"])
+        val_fraction = (args.val_fraction if getattr(args, "val_fraction", None) is not None
+                        else float(DEFAULTS["train"]["val_fraction"]))
+        try:
+            res = ft.export_dataset(out=getattr(args, "out", None), fmt=(getattr(args, "format", None) or "both"),
+                                    min_score=min_score, val_fraction=val_fraction)
+        except ValueError as ex:
+            _out(paint(str(ex), "red"))
+            return 2
+        if args.json:
+            _jprint(res)
+        else:
+            _out(ft.export_text(res))
+        return 0 if res.get("ok") else 1
     if action == "train":
         pb = lrn.ensure_initial()
         lc = _learn_cfg(cfg)
@@ -1544,11 +1591,120 @@ def cmd_learn(args, cfg: Config) -> int:
     return 2
 
 
+_LEARN_EXPORT_ACTIONS = ("export",)
+_TRAIN_OVER_KEYS = ("epochs", "lora_r", "lora_alpha", "lr", "max_seq", "batch", "grad_accum",
+                    "min_gain", "eval_prompts", "seed", "min_score", "val_fraction")
+
+
+def cmd_train(args, cfg: Config) -> int:
+    """Fine-tuning layer: dataset-aware LoRA training, eval gate, adapter management (no training in-process)."""
+    from . import finetune as ft
+    action = (getattr(args, "action", None) or "status").lower()
+    j = bool(getattr(args, "json", False))
+    if action == "ls":
+        action = "list"
+    if action == "rm":
+        action = "remove"
+    if action == "status":
+        st = ft.status_dict(cfg)
+        if j:
+            _jprint(st)
+        else:
+            _out(ft.status_text(st))
+        return 0
+    if action == "explain":
+        ex = ft.explain()
+        if j:
+            _jprint(ex)
+        else:
+            _out(ft.explain_text(ex))
+        return 0
+    if action == "list":
+        items = ft.list_adapters()
+        if j:
+            st = ft.status_dict(cfg, adapters=items)
+            _jprint({"active": st.get("active"), "adapters": items})
+        else:
+            st = ft.status_dict(cfg, adapters=items)
+            _out(ft.list_text(items, active=st.get("active")))
+        return 0
+    if action == "run":
+        over: dict[str, Any] = {}
+        for key in _TRAIN_OVER_KEYS:
+            v = getattr(args, key, None)
+            if v is not None:
+                over[key] = v
+        if getattr(args, "load_in_4bit", None) is not None:
+            over["load_in_4bit"] = args.load_in_4bit
+        if getattr(args, "merge", None) is not None:
+            over["merge"] = args.merge
+        if getattr(args, "backend", None):
+            over["backend"] = args.backend
+        res = ft.run_train(cfg, model=getattr(args, "model", None), data=getattr(args, "data", None),
+                           dry_run=bool(getattr(args, "dry_run", False)),
+                           no_gguf=bool(getattr(args, "no_gguf", False)), overrides=over)
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.run_text(res))
+        return 0 if res.get("ok") else 1
+    if action == "setup":
+        res = ft.setup(cfg, torch_index=getattr(args, "torch_index", None),
+                       dry_run=bool(getattr(args, "dry_run", False)))
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.setup_text(res))
+        return 0 if res.get("ok") else 1
+    if action == "use":
+        aid = str(getattr(args, "arg", None) or "").strip()
+        if not aid:
+            _out(paint("usage: ktx train use <adapter-id> [--force] [--min-gain N]", "yellow"))
+            return 2
+        res = ft.use_adapter(aid, force=bool(getattr(args, "force", False)),
+                             min_gain=getattr(args, "min_gain", None))
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.use_text(res))
+        return 0 if res.get("ok") else 1
+    if action == "off":
+        res = ft.off_adapter(getattr(args, "arg", None))
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.use_text(res))
+        return 0
+    if action == "remove":
+        aid = str(getattr(args, "arg", None) or "").strip()
+        if not aid:
+            _out(paint("usage: ktx train remove <adapter-id> --yes", "yellow"))
+            return 2
+        if not getattr(args, "yes", False):
+            _out(paint("refusing to remove without --yes (the adapter directory is deleted; ktx train off only detaches)", "yellow"))
+            return 2
+        res = ft.remove_adapter(aid)
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.use_text(res))
+        return 0 if res.get("ok") else 1
+    if action == "eval":
+        res = ft.eval_adapter(getattr(args, "arg", None), cfg=cfg, min_gain=getattr(args, "min_gain", None))
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.eval_text(res))
+        return 0 if res.get("ok") else 1
+    _out(paint(f"unknown train action: {action}", "red"))
+    return 2
+
+
 # ---------------------------------------------------------------- parser
 
 def build_parser() -> argparse.ArgumentParser:
     from . import __version__ as ver
-    ap = argparse.ArgumentParser(prog="ktx", description="KineT-rex Super — local LLM cockpit: fit planner, RAM tools, doctor, server & chat.")
+    ap = argparse.ArgumentParser(prog="ktx", description="KineT-rex Super - local LLM cockpit: fit planner, RAM tools, doctor, server & chat.")
     ap.add_argument("--version", action="version", version=f"ktx {ver} (kinetrex-super)")
     sub = ap.add_subparsers(dest="cmd")
 
@@ -1599,7 +1755,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--host", default=None)
     p.add_argument("--auth", nargs="?", const="__saved__", default=None, metavar="KEY",
-                   help="require an API key; with no KEY uses/creates the saved key (ktx-…)")
+                   help="require an API key; with no KEY uses/creates the saved key (ktx-...)")
     p.add_argument("--new-key", action="store_true", help="rotate the saved key before starting (use with --auth)")
     p.add_argument("--api-key", default=None, help="explicit API key to require (same as --auth KEY)")
     p.add_argument("--parallel", type=int, default=None, help="llama-server slots (default config parallel=1)")
@@ -1613,6 +1769,9 @@ def build_parser() -> argparse.ArgumentParser:
     jg.add_argument("--no-jinja", dest="jinja", action="store_false")
     p.add_argument("--no-free-ram", dest="free_ram", action="store_false", default=None,
                    help="skip the silent safe RAM clean before launch")
+    p.add_argument("--lora", default=None,
+                   help="GGUF LoRA adapter for llama-server --lora (default: active adapter for the model family)")
+    p.add_argument("--no-lora", action="store_true", help="do not attach the active LoRA adapter")
     p.add_argument("--dry-run", action="store_true", help="print the command and plan, do not start")
     p.add_argument("--print-only", action="store_true", help="print only the launch command")
     p.add_argument("--wait", action="store_true", help="stay attached and stop the server on Ctrl+C")
@@ -1706,15 +1865,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-learn", action="store_true",
                    help="disable scoring, playbook injection, enhancement, reflection and recording for this task")
     enh = p.add_mutually_exclusive_group()
-    enh.add_argument("--enhance", action="store_true", help="force the draft → refined final pass (even if learn.enhance=false)")
+    enh.add_argument("--enhance", action="store_true", help="force the draft -> refined final pass (even if learn.enhance=false)")
     enh.add_argument("--no-enhance", action="store_true", help="skip the draft/refine pass for this task")
     p.add_argument("--no-reflect", action="store_true", help="record the task but do not ask the model for a lesson")
+    p.add_argument("--no-lora", action="store_true", help="do not attach the active fine-tuned LoRA adapter")
     p.add_argument("--explain", action="store_true", help="print extra learning detail on stderr")
 
-    p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert", cmd_learn)
+    p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert, dataset export", cmd_learn)
     p.add_argument("action", nargs="?", default="status",
                    choices=["status", "explain", "history", "log", "show", "diff", "skills", "teach", "forget",
-                            "undo", "revert", "reset", "train", "enable", "disable"])
+                            "undo", "revert", "reset", "train", "export", "enable", "disable"])
     p.add_argument("arg", nargs="?", help="version / skill / first words of a lesson (action dependent)")
     p.add_argument("rest", nargs="*", help="extra words for `teach` / `forget` / `diff TO`")
     p.add_argument("--json", action="store_true")
@@ -1725,6 +1885,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--to", dest="to_version", type=int, default=None, help="diff: after version")
     p.add_argument("--yes", action="store_true", help="confirm `reset`")
     p.add_argument("--dry-run", action="store_true", help="`train`: show merges without saving")
+    p.add_argument("--out", default=None, help="`export`: output directory (default: train/datasets/<stamp>)")
+    p.add_argument("--format", choices=["sft", "dpo", "both"], default="both",
+                   help="`export`: dataset format (default both)")
+    p.add_argument("--min-score", dest="min_score", type=float, default=None,
+                   help="`export`: minimum task quality 0-100 (default train.min_score)")
+    p.add_argument("--val-fraction", dest="val_fraction", type=float, default=None,
+                   help="`export`: held-out validation fraction (default train.val_fraction)")
+
+    p = add("train", "fine-tune a LoRA adapter (PEFT QLoRA) from the journal, with an eval gate", cmd_train)
+    p.add_argument("action", nargs="?", default="status",
+                   choices=["status", "list", "ls", "run", "use", "off", "remove", "rm", "eval", "setup", "explain"])
+    p.add_argument("arg", nargs="?", help="adapter id for use/off/remove/eval")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="run/setup: print the plan and commands, execute nothing")
+    p.add_argument("--model", default=None, help="run: base HF model directory (config.json + safetensors) or hub id")
+    p.add_argument("--data", default=None, help="run: dataset directory from `ktx learn export` (default: latest, or auto-export)")
+    p.add_argument("--epochs", type=int, default=None)
+    p.add_argument("--lora-r", dest="lora_r", type=int, default=None)
+    p.add_argument("--lora-alpha", dest="lora_alpha", type=int, default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--max-seq", dest="max_seq", type=int, default=None)
+    p.add_argument("--batch", type=int, default=None)
+    p.add_argument("--grad-accum", dest="grad_accum", type=int, default=None)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--min-gain", dest="min_gain", type=float, default=None,
+                   help="eval gate threshold in quality points (default train.min_gain)")
+    p.add_argument("--eval-prompts", dest="eval_prompts", type=int, default=None)
+    p.add_argument("--min-score", dest="min_score", type=float, default=None, help="run (auto-export): min task quality")
+    p.add_argument("--val-fraction", dest="val_fraction", type=float, default=None, help="run (auto-export): val fraction")
+    p.add_argument("--backend", choices=["peft"], default=None, help="trainer backend (peft)")
+    p.add_argument("--no-4bit", dest="load_in_4bit", action="store_const", const=False, default=None,
+                   help="16-bit/32-bit LoRA instead of 4-bit QLoRA")
+    p.add_argument("--merge", action="store_const", const=True, default=None,
+                   help="also save a merged HF model under adapters/<id>/merged (large)")
+    p.add_argument("--no-gguf", action="store_true", help="run: skip convert_lora_to_gguf.py")
+    p.add_argument("--force", action="store_true", help="use: activate even if the eval gate failed / no eval")
+    p.add_argument("--yes", action="store_true", help="remove: confirm deleting the adapter directory")
+    p.add_argument("--torch-index", dest="torch_index", default=None,
+                   help="setup: custom PyTorch index-url (e.g. https://download.pytorch.org/whl/cu124)")
 
     p = add("verify", "check model files and ktx-pull.json manifests", cmd_verify)
     p.add_argument("model", nargs="?")
@@ -1771,7 +1970,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     # allow `ktx <model>` shorthand: unknown first token that is not a command -> chat with it
     known = {"home", "h", "models", "ls", "list", "fit", "doctor", "ram", "serve", "stop", "ps", "chat", "c",
-             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "run", "learn", "verify", "dedupe",
+             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "run", "learn", "train", "verify",
+             "dedupe",
              "gc", "space", "report", "config", "cfg", "atlas", "version",
              "-h", "--help", "--version"}
     if argv and argv[0] not in known and not argv[0].startswith("-"):

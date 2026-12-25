@@ -1,6 +1,6 @@
-.TH KTX 1 "2026-12-25" "ktx 2.2.0" "User Commands"
+.TH KTX 1 "2026-12-25" "ktx 2.3.0" "User Commands"
 .SH NAME
-ktx \- KineT-rex Super: local LLM cockpit (fit planner, RAM tools, doctor, server, chat, self-learning harness, dashboard)
+ktx \- KineT-rex Super: local LLM cockpit (fit planner, RAM tools, doctor, server, chat, self-learning harness, optional LoRA fine-tuning, dashboard)
 .SH SYNOPSIS
 .B ktx
 [\fICOMMAND\fR] [\fIOPTIONS\fR]
@@ -12,8 +12,12 @@ estimates or measures speed, starts and supervises
 .BR llama-server ,
 offers terminal chat through the Apache-2.0 KineT-rex TUI modules, a local
 web dashboard with a JSON API for MODEL-ATLAS.html, disk/RAM maintenance
-tools and a self-learning harness that scores answers, learns reusable lessons
-into a versioned prompt playbook and shows before/after changes.
+tools, a self-learning harness that scores answers, learns reusable lessons
+into a versioned prompt playbook and shows before/after changes, and an
+optional fine-tuning layer (\fBktx train\fR) that trains LoRA adapters in a
+separate training environment and attaches them to llama-server with
+\fB\-\-lora\fR only after an eval gate passes. The base runtime remains pure
+Python (standard library only).
 .PP
 Run
 .B ktx
@@ -49,10 +53,13 @@ Start llama-server in the background from the fit plan. A silent safe RAM
 clean runs first unless \fB\-\-no\-free\-ram\fR is given.
 Options: \fB\-\-ctx\fR, \fB\-\-kv\fR, \fB\-\-port\fR, \fB\-\-host\fR,
 \fB\-\-auth\fR [KEY], \fB\-\-new\-key\fR, \fB\-\-api\-key\fR, \fB\-\-parallel\fR N,
-\fB\-\-mmproj\fR FILE, \fB\-\-embeddings\fR, \fB\-\-vision\fR,
+\fB\-\-mmproj\fR FILE, \fB\-\-embeddings\fR, \fB\-\-lora\fR FILE,
+\fB\-\-no\-lora\fR, \fB\-\-vision\fR,
 \fB\-\-no\-vision\fR, \fB\-\-jinja\fR, \fB\-\-no\-jinja\fR,
 \fB\-\-dry\-run\fR, \fB\-\-print\-only\fR, \fB\-\-wait\fR, \fB\-\-timeout\fR S,
-\fB\-\-force\fR.
+\fB\-\-force\fR. Without \fB\-\-lora\fR the active adapter for the selected
+model's base family is attached when its \fBadapter.gguf\fR exists;
+\fB\-\-no\-lora\fR disables that auto-attach.
 .TP
 .B stop
 Stop the managed llama-server.
@@ -80,13 +87,17 @@ footer with the smart rate and an undo hint is printed on stderr.
 Options: \fB\-\-model\fR, \fB\-\-max\-tokens\fR N, \fB\-\-temperature\fR X,
 \fB\-\-system\fR TEXT, \fB\-\-think\fR, \fB\-\-attach\fR IMAGE,
 \fB\-\-attach\-server\fR PORT, \fB\-\-api\-key\fR KEY, \fB\-\-no\-start\fR,
-\fB\-\-auto\-stop\fR, \fB\-\-no\-free\-ram\fR, \fB\-\-timeout\fR S,
-\fB\-\-json\fR, \fB\-\-no\-learn\fR, \fB\-\-enhance\fR, \fB\-\-no\-enhance\fR,
-\fB\-\-no\-reflect\fR, \fB\-\-explain\fR.
+\fB\-\-auto\-stop\fR, \fB\-\-no\-free\-ram\fR, \fB\-\-no\-lora\fR,
+\fB\-\-timeout\fR S, \fB\-\-json\fR, \fB\-\-no\-learn\fR, \fB\-\-enhance\fR,
+\fB\-\-no\-enhance\fR, \fB\-\-no\-reflect\fR, \fB\-\-explain\fR.
+When it has to start the server, the active LoRA adapter for the model is
+attached unless \fB\-\-no\-lora\fR is given; a server that is already running
+is left unchanged.
 .TP
-.BR learn " [" status | explain | history | show | diff | skills | teach | forget | undo | revert | reset | train | enable | disable "] [" \fIarg\fR "] [" \fIoptions\fR "]"
-Self-learning harness control. No model weights are trained: learning is a
-scored task journal plus a versioned prompt playbook.
+.BR learn " [" status | explain | history | show | diff | skills | teach | forget | undo | revert | reset | train | export | enable | disable "] [" \fIarg\fR "] [" \fIoptions\fR "]"
+Self-learning harness control. No model weights are trained by
+\fBktx learn\fR itself: learning is a scored task journal plus a versioned
+prompt playbook.
 \fBstatus\fR shows the active playbook version, smart rate (rolling mean answer
 quality), switches and files; \fBexplain\fR summarizes what it does;
 \fBhistory\fR lists every version with its change; \fBshow\fR/\fBdiff\fR inspect
@@ -95,8 +106,36 @@ a version or the before/after skill diff; \fBskills\fR lists learned skills;
 \fBforget\fR removes a skill; \fBundo\fR returns to the state before the last
 change; \fBrevert\fR N restores an earlier version; \fBreset\fR \fB\-\-yes\fR
 clears all skills; \fBtrain\fR merges near-duplicates and prunes weak skills
-(\fB\-\-dry\-run\fR previews); \fBenable\fR/\fBdisable\fR toggle learning.
+(\fB\-\-dry\-run\fR previews); \fBexport\fR writes SFT/DPO JSONL datasets
+(\fB\-\-out\fR DIR, \fB\-\-format\fR sft|dpo|both, \fB\-\-min\-score\fR N,
+\fB\-\-val\-fraction\fR F) with held-out splits and \fBeval_prompts.jsonl\fR
+for \fBktx train\fR; \fBenable\fR/\fBdisable\fR toggle learning.
 All actions accept \fB\-\-json\fR.
+.TP
+.BR train " [" status | list | run | use | off | remove | eval | setup | explain "] [" \fIarg\fR "] [" \fIoptions\fR "]"
+Optional LoRA fine-tuning layer. \fBsetup\fR creates a separate trainer
+virtualenv (or uses \fBtrain.python\fR) and pip-installs torch, transformers,
+peft, accelerate, bitsandbytes, safetensors, sentencepiece, protobuf, gguf and
+huggingface_hub; \fB\-\-dry\-run\fR prints the commands, \fB\-\-torch\-index\fR
+URL selects a PyTorch wheel index (e.g. a CUDA build).
+\fBrun\fR exports a dataset from the journal if needed, trains a PEFT LoRA
+adapter on a local Hugging Face model or hub id (\fB\-\-model\fR or
+\fBtrain.base_model\fR) in the trainer interpreter, scores base vs adapter on
+held-out prompts with the \fBktx learn\fR heuristic, converts the adapter to
+GGUF and activates it only when the adapter beats the base by
+\fBtrain.min_gain\fR. Options: \fB\-\-data\fR DIR, \fB\-\-dry\-run\fR,
+\fB\-\-epochs\fR, \fB\-\-lora\-r\fR, \fB\-\-lora\-alpha\fR, \fB\-\-lr\fR,
+\fB\-\-max\-seq\fR, \fB\-\-batch\fR, \fB\-\-grad\-accum\fR, \fB\-\-seed\fR,
+\fB\-\-eval\-prompts\fR, \fB\-\-min\-gain\fR, \fB\-\-min\-score\fR,
+\fB\-\-val\-fraction\fR, \fB\-\-backend\fR peft, \fB\-\-no\-4bit\fR,
+\fB\-\-merge\fR, \fB\-\-no\-gguf\fR.
+\fBlist\fR shows adapters and gate results; \fBstatus\fR shows runtime, active
+mappings and files; \fBuse\fR ID activates an adapter that passed its saved
+eval (\fB\-\-force\fR overrides, \fB\-\-min\-gain\fR N re-checks); \fBoff\fR
+[ID] detaches one or all; \fBremove\fR ID \fB\-\-yes\fR deletes an adapter
+directory; \fBeval\fR [ID] rescores saved generations with the current
+heuristic; \fBexplain\fR summarizes. All actions accept \fB\-\-json\fR.
+The base model is never modified.
 .TP
 .BR pull " [" \fIpreset" | "owner/repo\fR "] [" \fIoptions\fR "]"
 Download a curated preset or GGUF files from Hugging Face. Downloads resume
@@ -132,8 +171,8 @@ Same as bench, framed as qualifying a model for the planner.
 .TP
 .BR report " [" \fB\-\-out\fR " PATH] [" \fB\-\-json\fR "] [" \fB\-\-no\-doctor\fR "] [" \fB\-\-full\fR "] [" \fB\-\-open\fR "]"
 Write a self-contained HTML (or JSON) report: hardware, every model with plan
-and speed provenance, measured benchmarks, disk probe, doctor findings and the
-self-learning playbook summary.
+and speed provenance, measured benchmarks, disk probe, doctor findings, the
+self-learning playbook summary and the fine-tuning adapter summary.
 .TP
 .BR dashboard " [" \fB\-\-port\fR " N] [" \fB\-\-host\fR " H]"
 Serve the local web console and JSON API (default 127.0.0.1:8095).
@@ -177,6 +216,28 @@ Append-only task journal (prompt, answer, draft, quality signals, lesson).
 .TP
 .I ~/.kinetrex-super/learn/history/
 Snapshot of every playbook version (\fBNNNN.json\fR) for diff/undo/revert.
+.TP
+.I ~/.kinetrex-super/train/datasets/<stamp>/
+Exported datasets (\fBsft_train.jsonl\fR, \fBsft_val.jsonl\fR,
+\fBdpo_train.jsonl\fR, \fBdpo_val.jsonl\fR, \fBeval_prompts.jsonl\fR,
+\fBmeta.json\fR).
+.TP
+.I ~/.kinetrex-super/train/adapters/<id>/
+PEFT LoRA adapter (\fBadapter_config.json\fR,
+\fBadapter_model.safetensors\fR), \fBmeta.json\fR, \fBresult.json\fR,
+\fBeval_generations.json\fR, \fBeval_scores.json\fR and \fBadapter.gguf\fR.
+.TP
+.I ~/.kinetrex-super/train/active.json
+Active adapter per base-model family (used for \fB\-\-lora\fR auto-attach).
+.TP
+.I ~/.kinetrex-super/train/peft_trainer.py
+Standalone trainer script written on first training run.
+.TP
+.I ~/.kinetrex-super/train/runs/
+Setup and training logs.
+.TP
+.I ~/.kinetrex-super/train/llama.cpp/
+Cached llama.cpp source used for \fBconvert_lora_to_gguf.py\fR.
 .SH ENVIRONMENT
 .TP
 .B KTX_HOME
@@ -193,6 +254,10 @@ Override the Hugging Face endpoint (mirror or local test server).
 .TP
 .B HF_TOKEN
 Hugging Face access token for gated repositories.
+.TP
+.B KTX_LLAMA_SRC
+Existing llama.cpp source checkout containing \fBconvert_lora_to_gguf.py\fR
+(avoids the automatic download into \fBtrain/llama.cpp\fR).
 .TP
 .B KT_UI
 Upstream TUI mode override (\fBplain\fR, \fBpinned\fR, \fBline\fR, \fBsimple\fR).
@@ -225,8 +290,23 @@ Show what the last learned change added or removed (before → after).
 .B ktx learn undo
 Revert the most recent playbook change at any time.
 .TP
-.B ktx run "Explain MoE routing" --no-learn
-One-shot prompt without scoring, enhancement, reflection or recording.
+.B ktx learn export --out D:/ktx-data/run1
+Export SFT and DPO datasets plus held-out eval prompts from the scored journal.
+.TP
+.B ktx train setup --dry-run
+Show the optional trainer venv and pip commands without installing.
+.TP
+.B ktx train run --model "D:/models/Qwen2.5-Coder-3B-Instruct" --dry-run
+Plan a LoRA training run (dataset, trainer command, eval gate, GGUF conversion).
+.TP
+.B ktx train list
+List adapters with eval delta, gate result, GGUF availability and active state.
+.TP
+.B ktx train off
+Detach every active LoRA adapter; the base model files are untouched.
+.TP
+.B ktx run "Explain MoE routing" --no-learn --no-lora
+One-shot prompt without learning or attaching an active LoRA adapter.
 .SH SEE ALSO
 llama-server(1), llama-bench(1)
 .SH LICENSE

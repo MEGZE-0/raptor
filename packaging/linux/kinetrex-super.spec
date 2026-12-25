@@ -1,13 +1,13 @@
 # rpmbuild spec for ktx (KineT-rex Super) - built from the PyInstaller binary.
 #
-#   rpmbuild --define "ktx_version 2.2.0" --define "ktx_binary /abs/path/dist/ktx" -bb packaging/linux/kinetrex-super.spec
+#   rpmbuild --define "ktx_version 2.3.0" --define "ktx_binary /abs/path/dist/ktx" -bb packaging/linux/kinetrex-super.spec
 #
 # packaging/linux/build-packages.sh fills the defines and topdir for you.
 %global debug_package %{nil}
 %global _binary_payload w9.gzdio
 
 %if ! %{defined ktx_version}
-%global ktx_version 2.2.0
+%global ktx_version 2.3.0
 %endif
 %if ! %{defined ktx_binary}
 %global ktx_binary %{_sourcedir}/ktx
@@ -30,8 +30,9 @@ Provides:       kinetrex-super = %{version}-%{release}
 %description
 Cross-platform launcher and tooling layer for llama.cpp: fit planner with
 measured benchmarks, RAM tools, doctor, managed llama-server, terminal chat
-(KineT-rex TUI), web dashboard with a local JSON API, and a model catalog with
-resumable, SHA-256 verified downloads.
+(KineT-rex TUI), web dashboard with a local JSON API, a model catalog with
+resumable, SHA-256 verified downloads, a self-learning harness and an
+optional LoRA fine-tuning layer (separate trainer venv, eval gate, `--lora`).
 
 %install
 install -Dm755 "%{ktx_binary}" "%{buildroot}%{_bindir}/ktx"
@@ -57,6 +58,10 @@ install -Dm644 "%{ktx_root}/packaging/THIRD_PARTY_NOTICES.md" "%{buildroot}%{_da
 
 %changelog
 * Fri Dec 25 2026 KineT-rex Super contributors - %{version}-1
+- 2.3.0: optional LoRA fine-tuning layer (`ktx train`, `ktx learn export`,
+  PEFT QLoRA trainer in a separate optional venv, heuristic eval gate,
+  GGUF conversion, llama-server `--lora` auto-attach, `train` config block,
+  report + dashboard `/api/train` exposure).
 - 2.2.0: self-learning harness (`ktx learn`, `ktx run` scoring, draft → refined
   final enhancement, reflection lessons, versioned playbook with before/after
   diffs, undo/revert/reset/train, playbook injection, smart-rate task journal,
