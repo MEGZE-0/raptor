@@ -3,11 +3,17 @@
 State lives in ~/.kinetrex-super/server.json so `ktx ps`, `ktx stop`, the web
 dashboard and the chat all agree on what is running. Logs go to
 ~/.kinetrex-super/logs/server-<port>.log.
+
+New in 2.1: API keys (serve.key), vision projector auto-pairing, --jinja,
+--parallel slots, embeddings mode and automatic recovery (drop an unsupported
+flag or lower GPU layers/context once the log says why startup failed).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -29,6 +35,9 @@ try:
 except Exception:  # pragma: no cover
     psutil = None
 
+_FLAGS_WITH_VALUE = {"--load-mode", "--n-cpu-moe", "--parallel", "--mmproj", "--mmproj-url", "--flash-attn",
+                     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template"}
+
 
 def state_path() -> Path:
     return home_dir() / "server.json"
@@ -40,15 +49,70 @@ def logs_dir() -> Path:
     return p
 
 
+def key_path() -> Path:
+    """Bearer key used by `ktx serve --auth` (compatible with upstream's serve.key idea)."""
+    return home_dir() / "serve.key"
+
+
+def get_serve_key(create: bool = True) -> str:
+    """Read the saved serve key, generating one (32 hex chars) when missing."""
+    p = key_path()
+    try:
+        key = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        key = ""
+    if key:
+        return key
+    if not create:
+        return ""
+    key = "ktx-" + secrets.token_hex(16)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(key + "\n", encoding="utf-8")
+    try:
+        if not IS_WIN:
+            os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+def rotate_serve_key() -> str:
+    try:
+        key_path().unlink()
+    except OSError:
+        pass
+    return get_serve_key(create=True)
+
+
 def _kv_choice(kv: str | None) -> str:
     kv = (kv or "q8").lower()
     return {"f16": "f16", "q8": "q8_0", "q8_0": "q8_0", "lowloss": "q8_0", "q4": "q4_0", "q5": "q5_1"}.get(kv, "q8_0")
 
 
+def _strip_flag(cmd: list[str], flag: str) -> list[str]:
+    """Remove a generated flag (and its value, for value-taking flags) from argv."""
+    out: list[str] = []
+    i = 0
+    takes_value = flag not in ("--jinja", "--embeddings")
+    while i < len(cmd):
+        tok = cmd[i]
+        if tok == flag:
+            i += 1
+            if takes_value and i < len(cmd) and not cmd[i].startswith("-"):
+                i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
 def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = None,
                   port: int | None = None, host: str | None = None,
                   ctx: int | None = None, extra: list[str] | None = None,
-                  api_key: str | None = None) -> list[str]:
+                  api_key: str | None = None, mmproj: str | None = None,
+                  embeddings: bool | None = None, parallel: int | None = None,
+                  jinja: bool | None = None, vision: bool | None = None,
+                  disable_flags: list[str] | set[str] | None = None) -> list[str]:
     """Full llama-server argv for a plan produced by planner.plan_for_model."""
     server = Path(engine_dir) / ("llama-server.exe" if IS_WIN else "llama-server")
     if not server.is_file():
@@ -82,10 +146,31 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
             cmd += ["--load-mode", "mmap"]
     elif placement in ("cpu", "unsupported"):
         cmd += ["-ngl", "0", "-fa", "on", "-ctk", kv, "-ctv", kv]
+
+    # --- serving options
+    if jinja is None:
+        jinja = bool(cfg.get("jinja", True)) if cfg else True
+    if jinja:
+        cmd += ["--jinja"]
+    if parallel is None:
+        parallel = int((cfg.get("parallel") if cfg else 1) or 1)
+    parallel = max(1, int(parallel or 1))
+    cmd += ["--parallel", str(parallel)]
+
+    use_vision = vision if vision is not None else (bool(cfg.get("vision", True)) if cfg else True)
+    if mmproj and use_vision:
+        cmd += ["--mmproj", str(mmproj)]
+    if embeddings is None:
+        embeddings = plan.get("category") == "embedding"
+    if embeddings:
+        cmd += ["--embeddings"]
     if api_key:
         cmd += ["--api-key", api_key]
     if extra:
         cmd += list(extra)
+    for flag in (disable_flags or []):
+        if flag in cmd:
+            cmd = _strip_flag(cmd, flag)
     return cmd
 
 
@@ -142,6 +227,19 @@ def read_state() -> dict[str, Any]:
     return st if isinstance(st, dict) else {}
 
 
+def _write_state(st: dict[str, Any]) -> None:
+    p = state_path()
+    try:
+        write_json(p, st)
+        if not IS_WIN:
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def running_state() -> dict[str, Any] | None:
     """State of the managed server if its process is still alive."""
     st = read_state()
@@ -164,69 +262,210 @@ def wait_ready(port: int, host: str = "127.0.0.1", timeout: float = 240.0, proc:
     return False
 
 
+# ---------------------------------------------------------------- failure diagnosis
+
+def diagnose_failure(text: str) -> str:
+    """Classify why llama-server did not become healthy.
+
+    Returns "flag:<token>" when the log complains about an option, "oom" for
+    allocation/device-memory failures, else "unknown".
+    """
+    raw = text or ""
+    low = raw.lower()
+    flag_markers = ("unknown argument", "invalid argument", "unrecognised option", "unrecognized option",
+                    "unknown option", "invalid option", "not supported", "unsupported", "not recognised",
+                    "not recognized", "did you mean")
+    if any(k in low for k in flag_markers):
+        # prefer a flag mentioned in the same line as the complaint
+        for line in raw.splitlines():
+            ll = line.lower()
+            if any(k in ll for k in flag_markers):
+                m = re.search(r"(--?[A-Za-z][A-Za-z0-9_-]*)", line)
+                if m:
+                    tok = m.group(1)
+                    # avoid grabbing the word "error" style tokens; require it to start with '-' and length > 2
+                    if len(tok) > 2:
+                        return f"flag:{tok}"
+                # messages like "error: invalid argument: --foo" are covered above
+    # bare "unknown argument: --foo" without the flag on the marker line
+    m = re.search(r"(?:unknown|invalid|unrecognized|unrecognised)\s+(?:argument|option|parameter|flag)[:\s]+['\"]?(-{1,2}[A-Za-z][A-Za-z0-9_-]*)", raw, re.I)
+    if m:
+        return f"flag:{m.group(1)}"
+    oom_markers = ("out of memory", "failed to allocate", "alloc failed", "allocation failed", "unable to allocate",
+                   "not enough memory", "cudamalloc", "cuda error: out of memory", "vk_error_out_of_device_memory",
+                   "vk::systemerror", "device memory allocation", "insufficient memory", "bad_alloc",
+                   "failed to load model", "error loading model")  # last two are OOM-ish; retry lower may help
+    if any(k in low for k in oom_markers):
+        return "oom"
+    return "unknown"
+
+
+def _failure_summary(reason: str, tail: list[str]) -> str:
+    if reason.startswith("flag:"):
+        return f"engine rejected option {reason.split(':', 1)[1]}"
+    if reason == "oom":
+        return "engine ran out of memory while loading"
+    for line in reversed(tail):
+        t = line.strip()
+        low = t.lower()
+        if t and any(k in low for k in ("error", "failed", "unknown", "out of memory", "abort", "cannot")):
+            return t[:160]
+    return "server did not become healthy"
+
+
+def _auto_mmproj(plan: dict[str, Any]) -> str | None:
+    try:
+        from .roles import find_mmproj_for_plan
+        return find_mmproj_for_plan(plan)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = None,
           port: int | None = None, host: str | None = None, ctx: int | None = None,
           extra: list[str] | None = None, api_key: str | None = None,
-          wait: bool = True, timeout: float = 300.0, log: bool = True) -> dict[str, Any]:
-    """Start llama-server in the background. Returns state dict with ok/pid/command/log."""
+          wait: bool = True, timeout: float = 300.0, log: bool = True,
+          mmproj: str | None = None, embeddings: bool | None = None,
+          parallel: int | None = None, jinja: bool | None = None,
+          vision: bool | None = None, resilient: bool = True, max_attempts: int = 3,
+          auto_mmproj: bool = True, free_ram: bool | None = None) -> dict[str, Any]:
+    """Start llama-server in the background. Returns state dict with ok/pid/command/log.
+
+    With wait=True and resilient=True a failed start is diagnosed from the log
+    and retried (drop an unsupported flag, or lower GPU layers/context on OOM),
+    at most max_attempts launches in total.
+    """
     cfg = cfg or Config()
     port = int(port or cfg.get("port") or 8080)
     host = host or cfg.get("host") or "127.0.0.1"
     prev = running_state()
     if prev:
-        if healthy(port, host):
+        if healthy(port, host, api_key=prev.get("api_key")):
             return {"ok": True, "already": True, **prev}
-        # another server for another port may be running; stop it first
+        # another server (other port/model) may be running; stop it first
         stop_quiet()
     if not Path(plan.get("path", "")).is_file():
         return {"ok": False, "why": f"model file not found: {plan.get('path')}"}
-    cmd = build_command(engine_dir, plan, cfg, port, host, ctx, extra, api_key)
+
+    # Silent safe RAM clean before a fresh launch (never closes apps; honours ram.allow).
+    want_free = bool(cfg.get("free_ram_on_launch", True)) if free_ram is None else bool(free_ram)
+    ram_clean: dict[str, Any] | None = None
+    if want_free:
+        try:
+            from . import ramtool
+            allow = tuple((cfg.data.get("ram") or {}).get("allow") or [])
+            rr = ramtool.clean(mode="safe", dry_run=False, allow=allow, min_mib=16)
+            ram_clean = {"ok": bool(rr.get("ok", False)), "gain_mib": rr.get("gain_mib"), "mode": "safe"}
+        except Exception:  # noqa: BLE001
+            ram_clean = None
+
+    use_vision = bool(vision if vision is not None else cfg.get("vision", True))
+    if mmproj is None and use_vision and auto_mmproj:
+        mmproj = _auto_mmproj(plan)
+    if not use_vision:
+        mmproj = None
+
+    cur_plan = dict(plan)
+    cur_ctx = int(ctx or plan.get("ctx_pick") or 8192)
+    disable: set[str] = set()
+    recovery: list[str] = []
+    attempts = max(1, int(max_attempts)) if resilient else 1
     log_file = logs_dir() / f"server-{port}.log"
-    env = os.environ.copy()
-    env["PATH"] = str(Path(engine_dir)) + os.pathsep + env.get("PATH", "") if Path(engine_dir).is_dir() else env.get("PATH", "")
-    if not IS_WIN:
-        ld = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = str(Path(engine_dir)) + (os.pathsep + ld if ld else "")
-    creation = 0
-    if IS_WIN:
-        creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
-    f = open(log_file, "w", encoding="utf-8", errors="replace") if log else subprocess.DEVNULL
-    try:
-        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                env=env, cwd=str(Path(engine_dir).resolve().parent) if Path(engine_dir).is_file() else str(Path(engine_dir)),
-                                creationflags=creation if IS_WIN else 0, start_new_session=not IS_WIN)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "why": f"could not start llama-server: {e}", "command": cmd}
-    finally:
-        if log and f is not subprocess.DEVNULL:
-            f.close()
-    st: dict[str, Any] = {
-        "ok": True, "pid": proc.pid, "port": port, "host": host, "started_at": time.time(),
-        "model": plan.get("model"), "model_path": plan.get("path"), "placement": plan.get("placement"),
-        "ctx": int(ctx or plan.get("ctx_pick") or 8192), "kv": plan.get("kv"),
-        "command": cmd, "log": str(log_file), "api_key": bool(api_key),
-        "url": f"http://{host}:{port}",
-    }
-    try:
-        write_json(state_path(), st)
-    except OSError:
-        pass
-    if wait:
+    st: dict[str, Any] = {}
+
+    for attempt in range(attempts):
+        cmd = build_command(engine_dir, cur_plan, cfg, port, host, cur_ctx, extra, api_key,
+                            mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja,
+                            vision=use_vision, disable_flags=disable)
+        env = os.environ.copy()
+        env["PATH"] = str(Path(engine_dir)) + os.pathsep + env.get("PATH", "") if Path(engine_dir).is_dir() else env.get("PATH", "")
+        if not IS_WIN:
+            ld = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = str(Path(engine_dir)) + (os.pathsep + ld if ld else "")
+        creation = 0
+        if IS_WIN:
+            creation = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+        try:
+            f = open(log_file, "w", encoding="utf-8", errors="replace") if log else subprocess.DEVNULL
+        except OSError:
+            f = subprocess.DEVNULL
+        try:
+            proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env=env, cwd=str(Path(engine_dir).resolve().parent) if Path(engine_dir).is_file() else str(Path(engine_dir)),
+                                    creationflags=creation if IS_WIN else 0, start_new_session=not IS_WIN)
+        except Exception as e:  # noqa: BLE001
+            if f is not subprocess.DEVNULL:
+                f.close()
+            return {"ok": False, "why": f"could not start llama-server: {e}", "command": cmd}
+        finally:
+            if log and f is not subprocess.DEVNULL:
+                try:
+                    f.close()
+                except OSError:
+                    pass
+
+        par = int(parallel if parallel is not None else (cfg.get("parallel") or 1) or 1)
+        emb = embeddings if embeddings is not None else (cur_plan.get("category") == "embedding")
+        st = {
+            "ok": True, "pid": proc.pid, "port": port, "host": host, "started_at": time.time(),
+            "model": cur_plan.get("model"), "model_path": cur_plan.get("path"),
+            "placement": cur_plan.get("placement"), "gpu_layers": cur_plan.get("gpu_layers"),
+            "ctx": cur_ctx, "kv": cur_plan.get("kv"),
+            "command": cmd, "log": str(log_file), "api_key": api_key or None, "api_key_set": bool(api_key),
+            "parallel": par, "embeddings": bool(emb), "mmproj": str(mmproj) if mmproj else None,
+            "url": f"http://{host}:{port}", "recovery": list(recovery), "attempts": attempt + 1,
+            "ram_clean": ram_clean,
+        }
+        _write_state(st)
+        if not wait:
+            return st
+
         ok = wait_ready(port, host, timeout, proc, api_key)
-        st["ready"] = ok
-        st["healthy"] = ok
-        if not ok:
-            st["ok"] = False
-            try:
-                st["log_tail"] = tail_log(str(log_file), 12)
-            except Exception:  # noqa: BLE001
-                pass
+        if ok:
+            st["ready"] = True
+            st["healthy"] = True
+            _write_state(st)
+            return st
+
+        tail = tail_log(str(log_file), 30) if log else []
+        reason = diagnose_failure("\n".join(tail))
+        st["ready"] = False
+        st["healthy"] = False
+        st["failure"] = reason
+        st["log_tail"] = tail[-12:]
+
+        changed = False
+        if attempt + 1 < attempts and reason.startswith("flag:"):
+            flag = reason.split(":", 1)[1]
+            if flag not in disable:
+                disable.add(flag)
+                recovery.append(f"retried without {flag}")
+                changed = True
+        elif attempt + 1 < attempts and reason == "oom":
+            gl = cur_plan.get("gpu_layers") or 0
+            if gl > 0 and cur_plan.get("placement") in ("gpu", "hybrid", "mmap"):
+                nl = max(0, int(gl * 0.7))
+                if nl >= gl:
+                    nl = gl - 1
+                if nl != gl:
+                    cur_plan["gpu_layers"] = nl
+                    recovery.append(f"reduced GPU layers to {nl}")
+                    changed = True
+            nctx = max(512, int(cur_ctx * 0.75))
+            if nctx < cur_ctx:
+                cur_ctx = nctx
+                recovery.append(f"reduced context to {nctx}")
+                changed = True
+        if changed:
             stop_quiet()
-        else:
-            try:
-                write_json(state_path(), st)
-            except OSError:
-                pass
+            continue
+
+        st["ok"] = False
+        st["why"] = _failure_summary(reason, tail)
+        st["log"] = str(log_file)
+        st["recovery"] = list(recovery)
+        stop_quiet()
+        return st
     return st
 
 
@@ -289,7 +528,7 @@ def _terminate_tree(pid: int, timeout: float = 8.0) -> bool:
                 pass
         return not _pid_alive(pid)
     try:
-        os.kill(pid, signal.SIGTERM if not IS_WIN else signal.SIGTERM)
+        os.kill(pid, signal.SIGTERM)
     except OSError:
         pass
     t0 = time.time()
@@ -321,23 +560,26 @@ def server_props(st: dict[str, Any] | None = None) -> dict[str, Any]:
     st = st or running_state()
     if not st:
         return {}
-    code, data = http_json(f"http://{st['host']}:{st['port']}/props", timeout=2.5)
+    code, data = http_json(f"http://{st['host']}:{st['port']}/props", timeout=2.5, api_key=st.get("api_key"))
     return data if code == 200 and isinstance(data, dict) else {}
 
 
 def status() -> dict[str, Any]:
-    """Current managed server status; safe to call from the dashboard."""
+    """Current managed server status; safe to call from the dashboard (never returns the API key)."""
     st = read_state()
     if not st:
         return {"running": False}
     alive = bool(st.get("pid") and _pid_alive(st.get("pid")))
     port = int(st.get("port") or 8080)
     host = st.get("host") or "127.0.0.1"
-    up = healthy(port, host) if alive else False
+    up = healthy(port, host, api_key=st.get("api_key")) if alive else False
     return {
         "running": alive, "healthy": up, "pid": st.get("pid"), "port": port, "host": host,
         "model": st.get("model"), "model_path": st.get("model_path"), "placement": st.get("placement"),
-        "ctx": st.get("ctx"), "kv": st.get("kv"), "started_at": st.get("started_at"),
+        "gpu_layers": st.get("gpu_layers"), "ctx": st.get("ctx"), "kv": st.get("kv"),
+        "parallel": st.get("parallel", 1), "embeddings": bool(st.get("embeddings")),
+        "mmproj": st.get("mmproj"), "recovery": st.get("recovery") or [],
+        "started_at": st.get("started_at"),
         "uptime_s": round(time.time() - float(st.get("started_at") or time.time()), 0),
         "url": st.get("url"), "log": st.get("log"), "api_key_set": bool(st.get("api_key")),
     }

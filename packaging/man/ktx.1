@@ -1,0 +1,191 @@
+.TH KTX 1 "2026-12-25" "ktx 2.1.0" "User Commands"
+.SH NAME
+ktx \- KineT-rex Super: local LLM cockpit (fit planner, RAM tools, doctor, server, chat, dashboard)
+.SH SYNOPSIS
+.B ktx
+[\fICOMMAND\fR] [\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B ktx
+is a cross-platform launcher and tooling layer for local llama.cpp inference.
+It probes the machine, plans where a model will run (GPU, hybrid, mmap or CPU),
+estimates or measures speed, starts and supervises
+.BR llama-server ,
+offers terminal chat through the Apache-2.0 KineT-rex TUI modules, a local
+web dashboard with a JSON API for MODEL-ATLAS.html, and disk/RAM maintenance
+tools.
+.PP
+Run
+.B ktx
+with no command for an overview of the hardware, installed models and useful
+commands. A first argument that is not a command is treated as a model name
+for \fBktx chat\fR.
+.SH COMMANDS
+.TP
+.B home
+Overview of hardware, models and quick commands (default).
+.TP
+.BR models " [" \fIfilter\fR "] [" \fB\-\-json\fR "] [" \fB\-\-all\fR "] [" \fB\-\-refresh\fR "] [" \fB\-\-ctx\fR " N] [" \fB\-\-kv\fR " TYPE]"
+List local models with their placement and speed. Measured llama-bench results
+are shown when available. \fB\-\-all\fR also lists downloadable presets.
+.TP
+.BR fit " [" \fImodel\fR "] [" \fB\-\-ctx\fR " N] [" \fB\-\-kv\fR " TYPE] [" \fB\-\-json\fR "]"
+Show the full placement plan, context options and launch flags for one model
+or for every model.
+.TP
+.BR doctor " [" \fB\-\-quick\fR "] [" \fB\-\-disk\fR "] [" \fB\-\-disk\-mb\fR " N] [" \fB\-\-json\fR "] [" \fB\-\-strict\fR "] [" \fB\-\-verbose\fR "]"
+Health check of Python, dependencies, CPU, RAM, GPU, disk, engines, models,
+ports, power, environment and configuration.
+\fB\-\-disk\fR measures sequential and random read speed of the model disk
+(writes a temporary test file) and saves the result for the planner.
+.TP
+.BR ram " [" status | top | plan | clean | log "] [" \fIoptions\fR "]"
+RAM status, trimming plan, safe clean (own processes only) and logs.
+\fB\-\-full\fR and \fB\-\-deep\fR need elevation. \fB\-\-protect NAME\fR keeps
+a program out of the trim list; \fB\-\-min\-mib\fR sets the working-set floor.
+.TP
+.BR serve " [" \fImodel\fR "] [" \fIoptions\fR "] [" \fB\-\-\fR " extra llama-server flags]"
+Start llama-server in the background from the fit plan. A silent safe RAM
+clean runs first unless \fB\-\-no\-free\-ram\fR is given.
+Options: \fB\-\-ctx\fR, \fB\-\-kv\fR, \fB\-\-port\fR, \fB\-\-host\fR,
+\fB\-\-auth\fR [KEY], \fB\-\-new\-key\fR, \fB\-\-api\-key\fR, \fB\-\-parallel\fR N,
+\fB\-\-mmproj\fR FILE, \fB\-\-embeddings\fR, \fB\-\-vision\fR,
+\fB\-\-no\-vision\fR, \fB\-\-jinja\fR, \fB\-\-no\-jinja\fR,
+\fB\-\-dry\-run\fR, \fB\-\-print\-only\fR, \fB\-\-wait\fR, \fB\-\-timeout\fR S,
+\fB\-\-force\fR.
+.TP
+.B stop
+Stop the managed llama-server.
+.TP
+.BR ps " [" \fB\-\-json\fR "]"
+Show managed server status.
+.TP
+.BR chat " [" \fImodel\fR "] [" \fIoptions\fR "]"
+Terminal chat using the KineT-rex TUI against the managed server (starts one
+if needed). Options: \fB\-\-ctx\fR, \fB\-\-kv\fR, \fB\-\-attach\fR [PORT],
+\fB\-\-api\-key\fR, \fB\-\-auto\-stop\fR, \fB\-\-plain\fR, \fB\-\-no\-anim\fR,
+\fB\-\-inline\fR, \fB\-\-no\-mouse\fR, \fB\-\-session\fR NAME,
+\fB\-\-show\-thinking\fR, \fB\-\-hide\-thinking\fR, \fB\-\-offline\fR,
+\fB\-\-no\-search\fR, \fB\-\-no\-save\fR, \fB\-\-deep\fR, \fB\-\-vision\fR,
+\fB\-\-no\-vision\fR, \fB\-\-no\-free\-ram\fR.
+.TP
+.BR run " " \fIprompt...\fR " [" \fIoptions\fR "]"
+One-shot prompt. Starts the planned server if none is running, sends one
+/v1/chat/completions request and prints the answer. Reasoning tags are
+disabled and stripped unless \fB\-\-think\fR is passed.
+Options: \fB\-\-model\fR, \fB\-\-max\-tokens\fR N, \fB\-\-temperature\fR X,
+\fB\-\-system\fR TEXT, \fB\-\-think\fR, \fB\-\-attach\fR IMAGE,
+\fB\-\-attach\-server\fR PORT, \fB\-\-api\-key\fR KEY, \fB\-\-no\-start\fR,
+\fB\-\-auto\-stop\fR, \fB\-\-no\-free\-ram\fR, \fB\-\-timeout\fR S,
+\fB\-\-json\fR.
+.TP
+.BR pull " [" \fIpreset" | "owner/repo\fR "] [" \fIoptions\fR "]"
+Download a curated preset or GGUF files from Hugging Face. Downloads resume
+from \fB.part\fR files with HTTP Range and are verified against the LFS
+SHA-256 when provided. Writes \fBktx-pull.json\fR next to the files.
+\fB\-\-list\fR shows the preset catalogue; \fB\-\-dry\-run\fR resolves files
+without downloading. Other options: \fB\-\-dest\fR DIR, \fB\-\-file\fR PATH,
+\fB\-\-include\fR GLOB, \fB\-\-revision\fR REV, \fB\-\-token\fR TOKEN,
+\fB\-\-no\-verify\fR, \fB\-\-no\-resume\fR, \fB\-\-force\fR, \fB\-\-json\fR.
+.TP
+.BR verify " [" \fImodel\fR "] [" \fB\-\-hash\fR "] [" \fB\-\-json\fR "]"
+Check model files and shards exist, GGUF/safetensors headers are readable,
+sizes match manifests, and optionally compare whole-file SHA-256 digests with
+\fBktx-pull.json\fR.
+.TP
+.BR dedupe " [" \fB\-\-apply\fR | \fB\-\-hardlink\fR "] [" \fB\-\-deep\fR "] [" \fB\-\-json\fR "]"
+Find byte-identical model files (size + sampled or full SHA-256) and replace
+duplicates with hardlinks on the same volume. Dry run by default.
+.TP
+.BR gc " [" \fB\-\-apply\fR "] [" \fB\-\-days\fR " N] [" \fB\-\-json\fR "]"
+Find (and with \fB\-\-apply\fR, delete) stale \fB.part\fR downloads, leftover
+hardlink temp files and old logs. Dry run by default.
+.TP
+.BR space " [" \fB\-\-no\-dupes\fR "] [" \fB\-\-json\fR "]"
+Disk usage per model root, free space and duplicate reclaim potential.
+.TP
+.BR bench " [" \fImodel\fR "] [" \fB\-\-dry\-run\fR "] [" \fB\-\-no\-save\fR "] [" \fB\-\-json\fR "]"
+Run llama-bench (pp prompt / tg generation) and save the measured numbers to
+the benchmark store so the planner uses real speed instead of estimates.
+.TP
+.BR qualify " [" \fImodel\fR "] [" \fIoptions\fR "]"
+Same as bench, framed as qualifying a model for the planner.
+.TP
+.BR report " [" \fB\-\-out\fR " PATH] [" \fB\-\-json\fR "] [" \fB\-\-no\-doctor\fR "] [" \fB\-\-full\fR "] [" \fB\-\-open\fR "]"
+Write a self-contained HTML (or JSON) report: hardware, every model with plan
+and speed provenance, measured benchmarks, disk probe and doctor findings.
+.TP
+.BR dashboard " [" \fB\-\-port\fR " N] [" \fB\-\-host\fR " H]"
+Serve the local web console and JSON API (default 127.0.0.1:8095).
+.TP
+.BR engines " [" \fB\-\-json\fR "]"
+List discovered llama.cpp engines.
+.TP
+.BR config " [" \fB\-\-json\fR "] [" \fB\-\-init\fR "] [" \fB\-\-set\fR " KEY=VALUE]"
+Show or edit configuration.
+.TP
+.B atlas
+Print the path of MODEL-ATLAS.html.
+.TP
+.B version
+Print the version.
+.SH FILES
+.TP
+.I ~/.kinetrex-super/config.json
+Configuration.
+.TP
+.I ~/.kinetrex-super/benchmarks.json
+Measured llama-bench results used by the fit planner.
+.TP
+.I ~/.kinetrex-super/diskprobe.json
+Cached disk speed measurement.
+.TP
+.I ~/.kinetrex-super/serve.key
+Saved llama-server API key (created by \fBktx serve \-\-auth\fR).
+.TP
+.I ~/.kinetrex-super/server.json
+State of the managed llama-server.
+.TP
+.I ~/.kinetrex-super/logs/
+Server logs.
+.SH ENVIRONMENT
+.TP
+.B KTX_HOME
+Override the state/config directory (default \fB~/.kinetrex\-super\fR).
+.TP
+.B KTX_MODELS_DIR
+Override the models folder.
+.TP
+.B KTX_MODELS_EXTRA
+Extra model roots, separated by the platform path separator.
+.TP
+.B KTX_HF_ENDPOINT
+Override the Hugging Face endpoint (mirror or local test server).
+.TP
+.B HF_TOKEN
+Hugging Face access token for gated repositories.
+.TP
+.B KT_UI
+Upstream TUI mode override (\fBplain\fR, \fBpinned\fR, \fBline\fR, \fBsimple\fR).
+.SH EXAMPLES
+.TP
+.B ktx models --all
+List installed models with plans plus downloadable presets.
+.TP
+.B ktx doctor --disk --json
+Measure disk speed and print a JSON health report.
+.TP
+.B ktx serve qwen3-4b --auth --parallel 2
+Start a server with a saved API key and two slots.
+.TP
+.B ktx run "Explain mmap model loading in one paragraph" --max-tokens 256
+One-shot question answered by the local model.
+.TP
+.B ktx pull qwen3-4b
+Download a curated preset.
+.TP
+.B ktx qualify qwen3-8b
+Measure real speed and feed it to the planner.
+.SH SEE ALSO
+llama-server(1), llama-bench(1)
+.SH LICENSE
+Apache-2.0. Upstream KineT-rex TUI modules are Apache-2.0 (Blaze-Workshop).

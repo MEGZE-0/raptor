@@ -1,0 +1,46 @@
+# Maintainer: KineT-rex Super contributors
+#
+# Arch Linux PKGBUILD for ktx (binary package built from the portable Linux
+# release tarball; the same binary that packaging/linux/mkpkg.py packages as a
+# .pkg.tar.zst for CI).
+#
+# Build locally once the tarball is published:
+#   makepkg -si
+# or drop ktx-<version>-linux-x64.tar.gz next to this file and run
+#   makepkg -si --skipinteg
+# (makepkg reuses the local source archive when the file name matches).
+#
+# _repo is the GitHub "owner/name" that hosts the release assets; adjust it if
+# you fork or move the project.
+
+pkgname=ktx
+pkgver=2.1.0
+_pkgrel=1
+pkgrel=$_pkgrel
+pkgdesc="KineT-rex Super (ktx) - local LLM cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)"
+arch=('x86_64')
+url="https://github.com/OWNER/kinetrex-super"
+license=('Apache-2.0')
+depends=('glibc' 'gcc-libs')
+provides=('kinetrex-super')
+conflicts=('kinetrex-super')
+options=('!strip' '!debug')
+_repo="OWNER/kinetrex-super"
+source=("ktx-${pkgver}-linux-x64.tar.gz::https://github.com/${_repo}/releases/download/v${pkgver}/ktx-${pkgver}-linux-x64.tar.gz")
+noextract=()
+sha256sums=('SKIP')
+
+package() {
+  local top="ktx-${pkgver}-linux-x64"
+
+  install -Dm755 "${srcdir}/${top}/ktx" "${pkgdir}/usr/bin/ktx"
+  install -Dm644 "${srcdir}/${top}/man/ktx.1" "${pkgdir}/usr/share/man/man1/ktx.1"
+  install -Dm644 "${srcdir}/${top}/completions/ktx.bash" "${pkgdir}/usr/share/bash-completion/completions/ktx"
+  install -Dm644 "${srcdir}/${top}/completions/ktx.zsh" "${pkgdir}/usr/share/zsh/vendor-completions/_ktx"
+  install -Dm644 "${srcdir}/${top}/completions/ktx.fish" "${pkgdir}/usr/share/fish/vendor_completions.d/ktx.fish"
+  install -Dm644 "${srcdir}/${top}/kinetrex-super.service" "${pkgdir}/usr/lib/systemd/user/kinetrex-super.service"
+  install -Dm644 "${srcdir}/${top}/LICENSE" "${pkgdir}/usr/share/licenses/ktx/LICENSE"
+  [[ -f "${srcdir}/${top}/LICENSE-BINARY.txt" ]] && install -Dm644 "${srcdir}/${top}/LICENSE-BINARY.txt" "${pkgdir}/usr/share/licenses/ktx/LICENSE-BINARY.txt"
+  [[ -f "${srcdir}/${top}/THIRD_PARTY_NOTICES.md" ]] && install -Dm644 "${srcdir}/${top}/THIRD_PARTY_NOTICES.md" "${pkgdir}/usr/share/licenses/ktx/THIRD_PARTY_NOTICES.md"
+  return 0
+}

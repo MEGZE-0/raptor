@@ -20,6 +20,10 @@ DEFAULTS: dict[str, Any] = {
     "layout": "auto",         # auto | fast | strict (passed to the original chat UI)
     "host": "127.0.0.1",
     "port": 8080,             # llama-server port
+    "parallel": 1,            # llama-server slots (--parallel); KV cache scales with it
+    "jinja": True,            # pass --jinja (tool calling / chat templates)
+    "vision": True,           # auto-pair mmproj-*.gguf for vision models
+    "free_ram_on_launch": True,  # silent safe RAM clean before starting a server
     "dashboard_port": 8095,   # web dashboard / atlas live API
     "engine_dir": "",         # directory holding llama-server; empty = auto-discover
     "model_roots": [],        # extra directories to scan for models
@@ -29,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "think": {"low": 1024, "mid": 2048, "high": 4096, "max": 8192},
     "ram": {"reserve_mib": 2560, "allow": []},
     "ui": {"mode": "auto"},
+    "image": {"max_side": 768, "reader": "auto"},  # upstream chat image reader (ocr | vision | auto)
 }
 
 KV_CHOICES = ("f16", "q8", "lowloss", "q4")
@@ -70,6 +75,13 @@ class Config:
             if not isinstance(d.get(key), int) or not (1 <= d[key] <= 65535):
                 self.warnings.append(f"{key}: expected 1..65535")
                 d[key] = DEFAULTS[key]
+        if not isinstance(d.get("parallel"), int) or not (1 <= d["parallel"] <= 64):
+            self.warnings.append("parallel: expected an integer 1..64, using 1")
+            d["parallel"] = 1
+        for key in ("jinja", "vision", "free_ram_on_launch"):
+            if not isinstance(d.get(key), bool):
+                self.warnings.append(f"{key}: expected true/false, using {DEFAULTS[key]}")
+                d[key] = DEFAULTS[key]
         if not isinstance(d.get("ram"), dict):
             self.warnings.append("ram: expected an object, using defaults")
             d["ram"] = copy.deepcopy(DEFAULTS["ram"])
@@ -79,6 +91,9 @@ class Config:
         if not isinstance(d.get("model_roots"), list):
             self.warnings.append("model_roots: expected a list of directories")
             d["model_roots"] = []
+        if not isinstance(d.get("image"), dict):
+            self.warnings.append("image: expected an object, using defaults")
+            d["image"] = copy.deepcopy(DEFAULTS["image"])
 
     def __getitem__(self, key: str) -> Any:
         return self.data.get(key)

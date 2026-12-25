@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kinetrex-super"
-version = "2.0.0"
+version = "2.1.0"
 description = "KineT-rex Super (ktx): cross-platform local-LLM launcher, fit planner, RAM tools, doctor and web dashboard built on the Apache-2.0 KineT-rex TUI modules."
 readme = "KTX_README.md"
 requires-python = ">=3.10"

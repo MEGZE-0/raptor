@@ -43,6 +43,55 @@ Output: `dist/ktx` (single ELF/Mach-O file). Smoke test: `./dist/ktx version`.
 
 PyInstaller cannot cross-compile: Windows binaries must be built on Windows, Linux binaries on Linux. The CI workflow does both.
 
+## Linux packages (deb, Arch, rpm, tarball)
+
+The packagers live in `packaging/linux/`. They package the PyInstaller binary (`dist/ktx`) together with the man page, shell completions, the systemd **user** unit and license files. Nothing needs root.
+
+```bash
+# from the repo root, after build.sh produced dist/ktx
+bash packaging/linux/build-packages.sh
+ls -lh dist/packages
+```
+
+Environment overrides for `build-packages.sh`: `KTX_VERSION` (default read from `pyproject.toml`), `KTX_BIN` (default `dist/ktx`), `KTX_OUT` (default `dist/packages`), `KTX_RPM=0` to skip RPM, `PYTHON=python3.11` to pick the interpreter.
+
+| Output | Built by | Notes |
+|---|---|---|
+| `ktx_<ver>-1_amd64.deb` | `packaging/linux/mkpkg.py` (pure Python) | Hand-written `ar` archive with `debian-binary`, `control.tar.gz` (`control`, `md5sums`) and `data.tar.gz`; installs `/usr/bin/ktx`, `/usr/share/man/man1/ktx.1.gz`, bash/zsh/fish completions, `/usr/lib/systemd/user/kinetrex-super.service`, `/usr/share/doc/ktx/*`. No `dpkg-deb` required to build. `Depends: libc6 (>= 2.31)` |
+| `ktx-<ver>-1-x86_64.pkg.tar.zst` | `mkpkg.py` + `zstd` | Arch package: `.PKGINFO` + payload, compressed with `zstd -19` when available, otherwise `lzma` (`.pkg.tar.xz`, also installable by pacman). `--compress auto\|zstd\|xz` controls this |
+| `ktx-<ver>-1.x86_64.rpm` | `build-packages.sh` + `rpmbuild` | Spec `packaging/linux/kinetrex-super.spec`; skipped with a message when `rpmbuild` is not installed |
+| `ktx-<ver>-linux-x64.tar.gz` | `mkpkg.py` | Portable folder with `ktx`, `README.txt`, `man/ktx.1`, `completions/`, `kinetrex-super.service`, licenses |
+
+`mkpkg.py` can also be called directly:
+
+```bash
+python3 packaging/linux/mkpkg.py all --version 2.1.0 --binary dist/ktx --out dist/packages
+python3 packaging/linux/mkpkg.py deb --version 2.1.0 --binary dist/ktx   # or arch | tarball
+```
+
+Reproducibility: pass `--epoch N` (or `SOURCE_DATE_EPOCH=N`) to pin tar mtimes and the gzip header timestamp.
+
+Installed files (all formats): `/usr/bin/ktx`, man page `ktx.1`, `ktx` completions for bash (`/usr/share/bash-completion/completions/ktx`), zsh (`_ktx`) and fish (`ktx.fish`), user unit `kinetrex-super.service` running `/usr/bin/ktx dashboard --host 127.0.0.1 --port 8095`, and `LICENSE`, `LICENSE-BINARY.txt`, `THIRD_PARTY_NOTICES.md` under the distro's license/doc directory. Enable the service per user:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now kinetrex-super.service
+journalctl --user -u kinetrex-super -f
+```
+
+The unit deliberately hardens only with `NoNewPrivileges=true`: the dashboard and any later `serve` need to read model folders in `$HOME` and write state under `~/.kinetrex-super`, and a systemd `ProtectHome`/`ReadWritePaths` policy would block that on arbitrary installs.
+
+Arch users can also build from source with the binary-release `PKGBUILD` (and `.SRCINFO`) in `packaging/linux/`: it downloads `ktx-<ver>-linux-x64.tar.gz` from the release page (replace `OWNER` in `_repo`), or reuses a copy placed next to the `PKGBUILD` with `makepkg -si --skipinteg` because the checksum is marked `SKIP`.
+
+RPM can be built directly:
+
+```bash
+rpmbuild -bb --define "ktx_version 2.1.0" --define "ktx_binary /abs/path/dist/ktx" \
+  --define "ktx_root /abs/path/kinetrex-super" packaging/linux/kinetrex-super.spec
+```
+
+On the Windows development machine only the pure-Python builders were exercised (unit tests read back the `.deb` ar members, control fields, tar modes, `.PKGINFO` and tarball entries); `bash -n` validates the shell scripts. Real `dpkg-deb -I/-c`, `rpmbuild` and pacman installs happen in CI / on a Linux host with those tools installed.
+
 ## What ends up in the binary
 
 `packaging/ktx.spec` bundles:
@@ -61,8 +110,8 @@ At run time the frozen app resolves `tools/kinetrex` relative to `sys._MEIPASS`,
 `.github/workflows/build.yml` runs on pushes, pull requests, tags (`v*`) and manual dispatch:
 
 1. **test** — matrix `windows-latest`, `ubuntu-latest`: installs test deps, runs `python -X utf8 -m pytest ktx/tests -q`.
-2. **build** — matrix Windows / Ubuntu: runs PyInstaller, smoke-tests the binary (`version`, `--version`, `doctor --quick --json`, then parses the JSON), uploads artifacts `ktx-windows-x64` (`ktx.exe`) and `ktx-linux-x64` (`ktx`).
-3. **release** — on `v*` tags only: downloads both artifacts, renames them `ktx-windows-x64.exe` and `ktx-linux-x64`, and attaches them to the GitHub release.
+2. **build** — matrix Windows / Ubuntu: runs PyInstaller, smoke-tests the binary (`version`, `--version`, `doctor --quick --json`, then parses the JSON), uploads artifacts `ktx-windows-x64` (`ktx.exe`) and `ktx-linux-x64` (`ktx`). On Linux it then installs `zstd` and `rpm` (for `rpmbuild`), runs `bash -n packaging/linux/build-packages.sh`, and builds `dist/packages/*` via `KTX_BIN=dist/ktx KTX_OUT=dist/packages bash packaging/linux/build-packages.sh`; when `dpkg-deb` is available the deb is inspected (`dpkg-deb -I`, `dpkg-deb -c`). The packages are uploaded as artifact `ktx-linux-packages`.
+3. **release** — on `v*` tags only: downloads all artifacts, copies them into `release/` (`ktx-windows-x64.exe`, `ktx-linux-x64`, and every file from `ktx-linux-packages` — `.deb`, `.pkg.tar.zst`, `.rpm`, portable `.tar.gz`), and attaches them to the GitHub release.
 
 Note for the smoke test step: the workflow uses `shell: bash` on both runners so redirection produces plain UTF-8 JSON.
 
@@ -103,7 +152,11 @@ Both scripts build the binary first if `dist/` is missing. `-AddToPath` / PATH e
 .venv/bin/python -X utf8 -m pytest ktx/tests -q             # Linux/macOS
 ```
 
-The `ktx` suite needs no GPU, no network and no real model files: GGUF parsing uses synthetic files in `tmp_path`, the planner is tested on synthetic profiles (including NVFP4-on-Ampere rejection and disk-tier speed ordering), and the HTTP health probe uses a local stub server. `test_doctor_*` isolates config with `KTX_HOME` and monkeypatches the probe, scanner and engine list.
+The `ktx` suite needs no GPU, no network and no real model files: GGUF parsing uses synthetic files in `tmp_path`, the planner is tested on synthetic profiles (including NVFP4-on-Ampere rejection and disk-tier speed ordering), and HTTP probes use local stub servers. `ktx/tests/test_extras.py` adds coverage for the 2.1 features: `benchstore.parse_bench_output` (JSON / markdown / CSV) and planner measured overrides, `diskbench.measure` on a temp folder, `roles.find_mmproj_for_plan`, server `build_command` flags / `diagnose_failure` / saved API keys / free-RAM clean, `pull` against a local Hugging Face API stub (tree listing, Range resume, SHA-256 mismatch, tokens, presets, explicit `--file`), `store` verify / dedupe / gc / space, `run` payload + `post_chat` and the `ktx run` CLI against a stub, `report` escaping, `doctor._check_disk_speed`, the new CLI arguments, and the deb / Arch / tarball builders.
+
+`test_doctor_*` isolates config with `KTX_HOME` and monkeypatches the probe, scanner and engine list. `test_extras.py` uses a `KTX_HOME`/`KTX_MODELS_DIR` fixture for the same reason, and `KTX_HF_ENDPOINT` to point `pull` at the stub.
+
+On the reference machine (Python 3.11.0, Windows) the full suite is 40 tests and takes ~13 s.
 
 The upstream `tools/kinetrex/tests` are standalone scripts with their own requirements (`tests/requirements.txt`); they are not collected by the `ktx` suite.
 
@@ -113,15 +166,37 @@ The upstream `tools/kinetrex/tests` are standalone scripts with their own requir
 ktx version
 ktx home
 ktx models --json | head
+ktx models --all                               # presets + installed flags
+ktx pull --list
+ktx pull qwen3-4b --dry-run                    # resolve files without downloading
 ktx fit "Devstral" --json
 ktx doctor --json
+ktx doctor --disk --disk-mb 32 --quick --json  # measures the model disk, saves diskprobe.json
+ktx qualify --dry-run                          # prints the llama-bench command
+ktx qualify "<small model>"                    # saves the measurement in benchmarks.json
 ktx ram clean --dry-run --json
-ktx serve "<small model>" --dry-run
+ktx verify --json
+ktx dedupe --json                              # dry run; add --apply to hardlink
+ktx gc --json                                  # dry run; add --apply to delete
+ktx space --json --no-dupes
+ktx report --json --no-doctor --out /tmp/ktx-report.json
+ktx serve "<small model>" --dry-run --auth --parallel 2
 ktx serve "<small model>"          # wait for "ready", then in another shell:
 ktx ps
+ktx run "Say hello in five words" --max-tokens 32
 curl http://127.0.0.1:8080/health
 ktx stop
 ktx dashboard                      # open http://127.0.0.1:8095/
+```
+
+On Linux, also check the packages built by `packaging/linux/build-packages.sh`:
+
+```bash
+sudo apt install ./dist/packages/ktx_2.1.0-1_amd64.deb    # Debian/Ubuntu
+sudo pacman -U dist/packages/ktx-2.1.0-1-x86_64.pkg.tar.zst   # Arch
+sudo dnf install ./dist/packages/ktx-2.1.0-1.x86_64.rpm        # Fedora/RHEL
+ktx version && man ktx
+systemctl --user enable --now kinetrex-super.service && systemctl --user status kinetrex-super.service
 ```
 
 For the frozen binary, replace `ktx` with `dist\ktx.exe` (Windows) or `dist/ktx` (Linux). The dashboard's live atlas bridge is verified by opening `http://127.0.0.1:8095/` and expanding the "KTX live" pill.

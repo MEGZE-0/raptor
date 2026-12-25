@@ -58,6 +58,19 @@ jobs:
           "${{ matrix.exe }}" --version
           "${{ matrix.exe }}" doctor --quick --json > doctor.json || true
           python -c "import json;d=json.load(open('doctor.json',encoding='utf-8'));print('doctor findings:',len(d['findings']))"
+      - name: Build Linux packages (deb, Arch, rpm, tarball)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash -n packaging/linux/build-packages.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd rpm
+          chmod +x dist/ktx
+          KTX_BIN=dist/ktx KTX_OUT=dist/packages bash packaging/linux/build-packages.sh
+          ls -lh dist/packages
+          if command -v dpkg-deb >/dev/null 2>&1; then
+            for f in dist/packages/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f" | head -20; done
+          fi
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -65,6 +78,13 @@ jobs:
           path: |
             ${{ matrix.exe }}
             doctor.json
+          if-no-files-found: error
+      - name: Upload Linux packages
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ktx-linux-packages
+          path: dist/packages/*
           if-no-files-found: error
 
   release:
@@ -84,6 +104,10 @@ jobs:
           cp artifacts/ktx-windows-x64/ktx.exe release/ktx-windows-x64.exe
           cp artifacts/ktx-linux-x64/ktx release/ktx-linux-x64
           chmod +x release/ktx-linux-x64
+          if [ -d artifacts/ktx-linux-packages ]; then
+            cp artifacts/ktx-linux-packages/* release/
+          fi
+          ls -lh release
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*

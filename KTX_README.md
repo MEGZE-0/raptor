@@ -1,27 +1,31 @@
-# KineT-rex Super (`ktx`) 2.0.0
+# KineT-rex Super (`ktx`) 2.1.0
 
-A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
 The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, markdown/code renderer, RAM cleaner, search, console input) are kept intact and reused. Everything new lives in the `ktx/` package, which is pure Python (standard library only at runtime; `psutil` and `pillow` are optional extras and are bundled in the single-file builds).
 
-> **What this is — and is not.** KineT-rex Super does not ship an inference engine. It discovers and drives `llama-server` / `llama.cpp` binaries you already have (CUDA, Vulkan, Metal, HIP, SYCL or CPU) and gives them a better cockpit: model scanning, VRAM/RAM placement planning, real measured benchmarking, lifecycle management, diagnostics, memory tools and a dashboard. Upstream KineT-rex's proprietary native runtime is closed-source and is not part of this repository; if it is the only engine installed it is used as a last-resort fallback.
+> **What this is — and is not.** KineT-rex Super does not ship an inference engine. It discovers and drives `llama-server` / `llama.cpp` binaries you already have (CUDA, Vulkan, Metal, HIP, SYCL or CPU) and gives them a better cockpit: model scanning, VRAM/RAM placement planning, real measured benchmarking, lifecycle management, diagnostics, memory and disk tools, model downloads and a dashboard. Upstream KineT-rex's proprietary native runtime is closed-source and is not part of this repository; if it is the only engine installed it is used as a last-resort fallback.
 
 ## Why switch from KineT-rex to KineT-rex Super
 
 | | KineT-rex (upstream open layer) | KineT-rex Super (`ktx`) |
 |---|---|---|
-| Platforms | Windows-focused (native runtime Windows-only) | Windows + Linux (+ macOS best-effort); builds for both in CI |
-| Engine management | bundled/closed runtime | discovers `KTX_ENGINE_DIR`, `<workspace>/engines/*`, `<repo>/engines`, `PATH`, then installs; reports versions and devices |
+| Platforms | Windows-focused (native runtime Windows-only) | Windows + Linux (+ macOS best-effort); single-file builds and Linux packages in CI |
+| Engine management | bundled/closed runtime | discovers `KTX_ENGINE_DIR`, `<workspace>/engines/*`, `<repo>/engines`, `PATH`, then installs; reports versions and devices (engines ship `llama-server` and optionally `llama-bench` in the same folder) |
 | Model view | local app catalog | scans GGUF/safetensors on disk (43 models here), groups shards, classifies LLM / vision / MoE / speech / image / video / embedding / companions / drafters / LoRA / duplicates |
-| Fit planning | `fit` for the selected model | `ktx fit [model]` for one or all, with VRAM/RAM/disk split, context grid (`ctx_gpu_fits`), KV-cache size, GPU layer count, MoE `--n-cpu-moe`, `--load-mode mmap`, context auto-reduction |
-| Speed estimates | proprietary planner | transparent analytical model: bandwidth × efficiency, active-expert discount for MoE, dense spill penalty, SSD/NVMe/USB/HDD tiers + `ktx bench` for measured numbers |
-| RAM tools | `kt_ram` (Windows only) | `ktx ram status|top|plan|clean|log` — Windows wraps upstream `kt_ram`; Linux uses `/proc/meminfo` + `sync` + `/proc/sys/vm/drop_caches`; safe / full / deep modes, `--dry-run`, JSON, JSONL log |
-| Doctor | `doctor [--disk] [-v]` | `ktx doctor` — ~20 checks (Python/deps, admin, config, RAM + reserve, page file/swap, GPU + driver, VRAM/RAM balance, disk, engines, models, corrupt/zero files, orphan projectors, ports, power plan, env, model recommendations) with `--json`, `--quick`, `--strict` |
-| Server lifecycle | `kinetrex serve` | `ktx serve / stop / ps` built from the plan, waits for `/health`, PID/state tracking, log capture, `--dry-run`, `--print-only` |
-| Chat | full TUI | `ktx chat` reuses the upstream TUI against the managed server (plus `/exit`, `/help`, …); bare `ktx <model>` is shorthand |
-| Web UI | none in the open layer | `ktx dashboard`: local JSON API + `/console` control panel; serves `MODEL-ATLAS.html` at `/` |
+| Fit planning | `fit` for the selected model | `ktx fit [model]` for one or all, with VRAM/RAM/disk split, context grid (`ctx_gpu_fits`), KV-cache size (× parallel slots), GPU layer count, MoE `--n-cpu-moe`, `--load-mode mmap`, context auto-reduction, measured-speed and measured-disk overrides |
+| Speed estimates | proprietary planner | transparent analytical model: bandwidth × efficiency, active-expert discount for MoE, dense spill penalty, disk tiers, plus **measured** `llama-bench` numbers (`ktx bench` / `ktx qualify`) that replace the estimate and persist in `benchmarks.json` |
+| Local models | app catalog + download | `ktx pull` downloads 9 curated presets or any Hugging Face `owner/repo` GGUF, resumable `.part` files, SHA-256 verification from LFS metadata, `ktx-pull.json` manifest, gated-repo tokens |
+| Disk tools | — | `ktx doctor --disk` measures real model-disk read bandwidth and feeds the planner; `ktx verify`, `ktx dedupe` (hardlinks), `ktx gc`, `ktx space` |
+| RAM tools | `kt_ram` (Windows only) | `ktx ram status|top|plan|clean|log` — Windows wraps upstream `kt_ram`; Linux uses `/proc/meminfo` + `sync` + drop_caches; safe / full / deep modes, `--dry-run`, JSON, JSONL log |
+| Doctor | `doctor [--disk]` | `ktx doctor` — ~20 checks (Python/deps, admin, config, RAM + reserve, page file/swap, GPU + driver, VRAM/RAM balance, disk + measured disk speed, engines, models, corrupt/zero files, orphan projectors, ports, power plan, env, model recommendations) with `--json`, `--quick`, `--disk`, `--strict` |
+| Server lifecycle | `kinetrex serve` | `ktx serve / stop / ps` built from the plan, waits for `/health`, PID/state tracking, logs, `--auth` API keys (saved `serve.key`, rotation), `--parallel`, `--jinja`, `--mmproj`, `--embeddings`, automatic safe RAM clean before launch, failure diagnosis with flag-drop / GPU-layer / context retries |
+| Chat | full TUI | `ktx chat` reuses the upstream TUI against the managed server (plus `/exit`, `/help`, …), `--plain`, sessions, thinking toggles, offline search, attach mode; bare `ktx <model>` is shorthand |
+| One-shot prompts | — | `ktx run "prompt" [--attach image ...] [--json]`: starts the planned server if needed, sends one chat completion, strips thinking tags by default |
+| Web UI | none in the open layer | `ktx dashboard`: local JSON API + `/console` control panel; serves `MODEL-ATLAS.html` at `/`; measured speeds in `/api/models` |
+| Reports | — | `ktx report`: self-contained offline HTML (or JSON) with hardware, settings, per-model plans, benchmarks, disk probe, doctor findings |
 | Model atlas | static HTML | `MODEL-ATLAS.html` gains an optional "KTX live" pill showing RAM/GPU/server and one-click RAM preview/clean + doctor, only when the dashboard answers; stays fully offline otherwise |
-| Footprint | compiled binaries | `ktx/` is ~180 KB of Python, zero required third-party packages, single-file exe ≈ 14 MB (includes upstream TUI + psutil + pillow) |
+| Footprint | compiled binaries | `ktx/` is pure Python, zero required third-party packages, single-file exe ≈ 14 MB (includes upstream TUI + psutil + pillow) |
 
 ## Install
 
@@ -51,6 +55,36 @@ chmod +x build.sh && ./build.sh
 ./dist/ktx version
 ```
 
+### Linux packages
+
+On a Linux build host with `dist/ktx` already built:
+
+```bash
+bash packaging/linux/build-packages.sh
+# -> dist/packages/
+#    ktx_2.1.0-1_amd64.deb
+#    ktx-2.1.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
+#    ktx-2.1.0-1.x86_64.rpm             (when rpmbuild is installed)
+#    ktx-2.1.0-linux-x64.tar.gz         (portable)
+```
+
+- `packaging/linux/mkpkg.py` builds the deb and Arch package with the Python standard library alone (pure-Python `ar` writer, control/data tarballs, `.PKGINFO`); it needs no `dpkg-deb`, `makepkg` or root.
+- RPM is built by `rpmbuild` when present (`KTX_RPM=0` skips it).
+- All packages install `/usr/bin/ktx`, the `ktx.1` man page, bash/zsh/fish completions, the systemd **user** unit `kinetrex-super.service`, and license files.
+- `packaging/linux/PKGBUILD` (+ `.SRCINFO`) builds `ktx` from the published release tarball for `makepkg`.
+- `spectool`/`rpmbuild` users can point `rpmbuild -bb packaging/linux/kinetrex-super.spec` at a `dist/ktx` via `--define "ktx_binary /abs/path/dist/ktx" --define "ktx_root /abs/path/repo"`.
+
+Dashboard as a user service (installed by the packages):
+
+```bash
+systemctl --user enable --now kinetrex-super.service
+# or from a portable tarball:
+mkdir -p ~/.config/systemd/user && cp kinetrex-super.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now kinetrex-super.service
+```
+
+The unit runs `ktx dashboard --host 127.0.0.1 --port 8095`; inspect it with `journalctl --user -u kinetrex-super`. `ktx serve` and `ktx chat` stay interactive; the user unit intentionally does not run `serve` so it can read your `$HOME` model folders without extra sandboxing.
+
 See [docs/BUILD.md](docs/BUILD.md) for details and the CI workflow (`.github/workflows/build.yml`).
 
 Convenience installers that copy the built binary into your user profile:
@@ -68,7 +102,7 @@ Convenience installers that copy the built binary into your user profile:
 
 ```text
 $ ktx home
-  KINET-REX · SUPER  v2.0.0
+  KINET-REX · SUPER  v2.1.0
   Machine Windows 10 · AMD Ryzen 5 5600X 6-Core Processor (12 threads) · 15.9 GB RAM (7.2 GB free)
   GPU     NVIDIA GeForce RTX 3060 · 12.0 GB VRAM (10.8 GB free)
   Disk    USB-SSD · 51.2 GB free · J:\ai model from windwos\local-models
@@ -82,65 +116,157 @@ $ ktx home
 Typical flow:
 
 ```bash
-ktx models                               # 43 models with placement + estimated speed
+ktx models                               # 43 models with placement + speed (measured when known)
 ktx fit "Devstral Small 2507"            # full breakdown for one model
 ktx fit "Qwen4 35B A3B"                  # larger-than-VRAM MoE: mmap plan, --n-cpu-moe, disk tier
-ktx doctor                               # health check (exit 1 on failures, 2 on warnings with --strict)
+ktx doctor --disk                        # health check + measured model-disk read speed for the planner
+ktx qualify "Devstral Small 2507"        # llama-bench, saved so planner shows "measured" speed
+ktx pull qwen3-4b                        # download a preset (resumable, SHA-256 verified)
 ktx ram status                           # RAM breakdown + pool budget
-ktx ram plan                             # what a safe clean would trim
 ktx ram clean --dry-run                  # preview, changes nothing
 ktx ram clean                            # safe trim of your own background apps
-ktx serve "Devstral Small 2507"          # launch llama-server from the plan, wait for /health
+ktx serve "Devstral Small 2507" --auth --parallel 2   # launch llama-server, wait for /health
 ktx ps                                   # state, URL, uptime, log path
+ktx run "Explain MoE routing in two sentences" --json   # one-shot prompt against the managed server
 ktx chat                                 # terminal TUI against the managed server
 ktx dashboard                            # http://127.0.0.1:8095/  (atlas + /console + API)
+ktx report --open                        # self-contained HTML report of the machine
+ktx verify && ktx dedupe && ktx gc       # check files, preview hardlink dedupe, preview GC
 ktx stop
 ```
 
-> Estimates are analytical, not benchmarks. Use `ktx bench <model>` for measured prompt/generation speed with `llama-bench` from the same engine folder.
+> Speed values are analytical estimates until you measure them. `ktx bench <model>` / `ktx qualify <model>` run `llama-bench` from the same engine folder, print the measured prompt/generation throughput, and store it in `~/.kinetrex-super/benchmarks.json`; the planner then replaces its estimate with the measured figure for that model at the nearest context and KV type. `ktx doctor --disk` does the same for the model disk's real read bandwidth (`diskprobe.json`).
 
 ## Command reference
 
 | Command | What it does |
 |---|---|
 | `ktx` / `ktx home` | Machine summary, recommended model with plan, quick commands |
-| `ktx models [filter] [--json] [--refresh] [--ctx N] [--kv f16\|q8\|lowloss\|q4]` | Scan and classify local models; show placement, GPU layers and estimated speed |
+| `ktx models [filter] [--all] [--json] [--refresh] [--ctx N] [--kv f16\|q8\|lowloss\|q4]` | Scan and classify local models; show placement, GPU layers and speed (measured when stored). `--all` also lists downloadable presets and whether they are installed |
 | `ktx fit [model] [--ctx N] [--kv ...] [--json]` | Plan one model (by id, name substring, path, or folder) or every model; alias for a detailed breakdown |
-| `ktx doctor [--json] [--quick] [--strict] [-v/--verbose]` | Diagnostics with grouped findings and suggested fixes |
+| `ktx doctor [--json] [--quick] [--disk] [--disk-mb N] [--strict] [-v/--verbose]` | Diagnostics with grouped findings and suggested fixes. `--disk` writes a temporary file to the model folder, measures sequential + random read speed, saves the probe for the planner and warns below 120 MB/s read |
 | `ktx ram status\|top\|plan\|clean\|log [--json]` | Memory status, top processes by working set, safe-clean plan, clean, JSONL history |
 | `ktx ram clean [--dry-run] [--safe\|--full\|--deep] [--mode safe\|full\|deep] [--min-mib N]` | Trim working sets. Default/`--safe`: only your own user-mode apps, no elevation. `--full`: elevated full clean on Windows (~RAMMap Empty menu); on Linux only `sync` unless combined with `--deep` as root. `--deep`: full plus standby/page-cache purge (Linux: writes `3` to `/proc/sys/vm/drop_caches` when root; without root it reports that root is needed) |
-| `ktx serve [model] [--ctx N] [--kv ...] [--port P] [--host H] [--api-key K] [--dry-run] [--print-only] [--wait] [--timeout S] [--force] [-- extra llama-server flags]` | Start `llama-server` in the background using the planner's flags; refuses unsupported placements unless `--force` |
+| `ktx serve [model] [--ctx N] [--kv ...] [--port P] [--host H] [--auth [KEY]] [--api-key K] [--new-key] [--parallel N] [--jinja\|--no-jinja] [--mmproj FILE] [--vision\|--no-vision] [--embeddings] [--no-free-ram] [--dry-run] [--print-only] [--wait] [--timeout S] [--force] [-- extra llama-server flags]` | Start `llama-server` in the background using the planner's flags; refuses unsupported placements unless `--force`. See [Server flags and recovery](#server-flags-and-recovery) |
 | `ktx stop` | Stop the managed server (graceful, then kill process tree) |
 | `ktx ps [--json]` | Managed server state and health |
-| `ktx chat [model] [--ctx N] [--kv ...] [--auto-stop]` (alias `ktx c`) | Start the server if needed, then open the upstream KineT-rex chat TUI. `ktx <model>` is shorthand for `ktx chat <model>` |
+| `ktx chat [model] [--ctx N] [--kv ...] [--attach [PORT]] [--api-key K] [--auto-stop] [--no-free-ram] [--plain] [--no-anim] [--inline] [--no-mouse] [--session NAME] [--show-thinking\|--hide-thinking] [--offline\|--no-search] [--no-save] [--deep] [--vision\|--no-vision] [--port P] [--host H]` (alias `ktx c`) | Start the server if needed, then open the upstream KineT-rex chat TUI. `--plain` disables the full-screen UI; `--attach` uses a running server (bare = saved state's host/port or config); `--auto-stop` stops the server when chat exits; `ktx <model>` is shorthand for `ktx chat <model>` |
+| `ktx run [prompt ...] [--model M] [--ctx N] [--kv ...] [--max-tokens N] [--temperature F] [--system S] [--think] [--attach IMAGE ...] [--attach-server PORT] [--api-key K] [--no-start] [--auto-stop] [--no-free-ram] [--timeout S] [--json]` | One-shot prompt. Uses the prompt arguments or stdin; starts the planned server when nothing healthy is running on the port (stopping a server that serves a different model first); thinking is disabled by default and any `` blocks are stripped from `content` (use `--think` to keep them and show `reasoning` separately); `--attach` sends images as data URIs (needs a vision model + mmproj); output can be JSON with `content`, `reasoning`, `usage`, `timings`. The server keeps running unless `--auto-stop` |
+| `ktx pull [name] [--list] [--dest DIR] [--file PATH ...] [--include GLOB ...] [--revision REF] [--token T] [--dry-run] [--no-verify] [--no-resume] [--force] [--json]` | Download a preset id (see `--list`) or any Hugging Face `owner/repo`; resumable, SHA-256 verified, writes `ktx-pull.json`. See [Model catalog and downloads](#model-catalog-and-downloads) |
+| `ktx verify [model] [--hash] [--json]` | Structural check of every model (or one): file/shard presence, GGUF header parse, safetensors header length/JSON, zero-byte files, `ktx-pull.json` size. `--hash` also computes whole-file SHA-256 and compares it with the manifest. Exit 1 when problems are found |
+| `ktx dedupe [--apply\|--hardlink] [--deep] [--json]` | Find byte-identical model files (size + sampled fingerprint first/middle/last MiB; full SHA-256 with `--deep`) and, with `--apply`, replace duplicates with hardlinks to the kept copy (same volume only; never deletes the last copy). Default is a dry run |
+| `ktx gc [--apply] [--days N] [--json]` | Find stale `*.part` downloads, `*.ktxlink.tmp` leftovers, `logs/*.log` older than `--days` (default 7) and home `*.tmp` files; deletes them only with `--apply` |
+| `ktx space [--no-dupes] [--json]` | Per-root model footprint (files, models, used/free space, which root is the pull target) and duplicate reclaim potential |
+| `ktx report [--out PATH] [--json] [--no-doctor] [--full] [--ctx N] [--kv ...] [--open]` | Write a self-contained HTML report (default `./kinetrex-super-report-<timestamp>.html`) with hardware, settings, model plans, stored benchmarks, disk probe and doctor findings. `--json` (or an `.json` output suffix) writes JSON and prints nothing but the path; `--open` opens the HTML in a browser |
 | `ktx dashboard [--port P] [--host H]` (aliases `web`, `dash`) | Local web console + JSON API, serving `MODEL-ATLAS.html` at `/` |
 | `ktx engines [--json]` | List discovered llama.cpp engine folders, version, binaries |
-| `ktx bench [model] [--ctx N] [--kv ...] [--prompt-tokens N] [--gen-tokens N] [--repeat N] [-- extra flags]` | Run `llama-bench` for measured numbers |
+| `ktx bench [model] [--ctx N] [--kv ...] [--prompt-tokens N] [--gen-tokens N] [--repeat N] [--no-save] [--dry-run] [--json] [-- extra llama-bench flags]` | Run `llama-bench` (`-ngl <planned layers> -fa on -p N -n N -r R -o json`) and store the parsed result for the planner; `--no-save` leaves the planner untouched |
+| `ktx qualify [model] [...]` | Same measurement as `ktx bench` (always saved; no `--no-save`), labelled as qualifying the model's planner speed |
 | `ktx config [--json] [--init] [--set key.path=value ...]` | Show/edit `~/.kinetrex-super/config.json` (dot notation, e.g. `--set ram.reserve_mib=2048`) |
 | `ktx atlas` | Print the resolved `MODEL-ATLAS.html` path |
 | `ktx version` / `--version` | Version string |
 
 Model lookup accepts an exact id, a path, a folder name, or a case-insensitive substring of the name/path/folder. Ambiguous matches prefer chat models, then smaller files.
 
+## Server flags and recovery
+
+`ktx serve` (and `ktx chat` / `ktx run` when they start the server) builds the command from the plan and these settings:
+
+- `--auth [KEY]` — require an API key. Bare `--auth` uses the saved key in `~/.kinetrex-super/serve.key` (created on first use); `--auth KEY` / `--api-key KEY` uses an explicit key; add `--new-key` to rotate the saved key first. Passing a key adds `--api-key <key>` to `llama-server`; the state file keeps the key so `ktx chat`/`ktx ps`/`ktx run` can authenticate, while `server.status()` (used by `ktx ps` output and `/api/server`) only reports `api_key_set`.
+- `--parallel N` — `llama-server --parallel N` slots. The planner multiplies its KV-cache estimate by `N` when choosing context (`config parallel`, default `1`, 1–64).
+- `--jinja` / `--no-jinja` — pass `--jinja` (config `jinja`, default true) so chat templates and tool/reasoning parsers work.
+- `--mmproj FILE` — explicit vision projector. By default the planner auto-pairs `mmproj*.gguf` next to a vision/LLM model (`roles.find_mmproj_for_plan`), and `--no-vision` disables the projector (config `vision`).
+- `--embeddings` — add `--embeddings`; automatically enabled for models classified as `embedding`.
+- `--no-free-ram` — skip the silent safe RAM clean before launch. By default (`config free_ram_on_launch`, true) `serve` runs `ramtool.clean(mode="safe", dry_run=False, allow=cfg.ram.allow, min_mib=16)` before starting, and records the freed MiB in state (`ram_clean`).
+- `--load-mode mmap` is added for `mmap` placements; `-ngl` is set to the planned layer count (`-ngl 0` for CPU/unsupported plans).
+
+When `/health` does not answer in time, the log tail is classified (`server.diagnose_failure`):
+
+1. `flag:<token>` — an unknown/unsupported option: the flag is stripped (`--jinja`, `--embeddings`, `--mmproj`, `--parallel`, `--api-key`, `-ngl`, …) and the server is retried.
+2. `oom` — allocation / device-memory failure: GPU layers are scaled by 0.7 and the server is retried.
+3. Otherwise the context is scaled by 0.75 and retried once more.
+
+Each attempt is recorded in the server state (`recovery`), and failures carry `why` plus the log path.
+
+## Chat TUI options
+
+`ktx chat` loads the upstream `tools/kinetrex/kt_chat.py` and feeds it real KineT-rex Super data: the model list comes from the local catalog with tiers, sizes and planned speeds; the context menu shows, per KV type, the largest context that still fits; vision models get the projector loader. Passed-through options include:
+
+- `--plain` (plain scrollback output, no fullscreen even on a TTY), `--inline`, `--no-anim`, `--no-mouse`, `--deep`
+- `--session NAME` (named transcript folder), `--no-save` (no autosave), `--show-thinking` / `--hide-thinking`, `--offline` / `--no-search`
+- `--attach [PORT]` to talk to an already running server; `--auto-stop` stops the managed server on exit; `--no-free-ram`; `--vision` / `--no-vision`
+- `--ctx`, `--kv`, `--port`, `--host`
+
+`Ctrl+C` inside chat exits cleanly (the server is only stopped when chat started it and `--auto-stop` is set).
+
+## Measured speeds (`bench`, `qualify`) and the disk probe
+
+- `benchstore.py` defines the stored format (`~/.kinetrex-super/benchmarks.json`): records keyed by model id, normalised KV type (`f16`, `q8`, `q4`) and context, holding `pp_tps` (prompt), `tg_tps` (generation), standard deviations, backend and extra `tests`. Parsing accepts `llama-bench` JSON (`-o json`, fields `avg_ts`/`stddev_ts`), CSV, and markdown tables.
+- `ktx bench MODEL` builds `llama-bench -m <path> -ngl <planned> -fa on -p 512 -n 128 -r 2 -o json` (note: `-fa on|off|auto`, not `1`), runs it with the engine's environment, parses the output and saves it unless `--no-save`. Extra arguments after `--` are appended.
+- `ktx qualify MODEL` does the same and always saves. Both print the estimated plan first so you can compare.
+- The planner (`plan_model`) looks up the record for the model at the nearest stored context and same KV type. When found, `speed_low`/`speed_high` become `tg × 0.9 … tg × 1.1`, `speed_label` reads `"<tg> tok/s measured · prompt <pp> t/s"`, `speed_source` is `"measured"` and `estimated` is `False`; the record is echoed under `plan["measured"]`. `models`, `fit`, `/api/models` and `report` all show measured values. A prompt-only measurement still marks the plan measured; `plan["measured"]` echoes `{tg_tps, pp_tps, ctx, kv, at, when}`.
+- `ktx doctor --disk [--disk-mb N]` (default 64 MiB) writes a temporary `.ktx-diskprobe-*` file in the model folder, flushes it, measures sequential and random reads (Windows unbuffered reads with a 1 MiB aligned buffer and 2 MiB random reads via `FILE_FLAG_NO_BUFFERING`; Linux uses `posix_fadvise(DONTNEED)` where available), deletes the file and saves `~/.kinetrex-super/diskprobe.json`. It reports `<seq> MB/s sequential · <rand> MB/s random (seq 2.00 GB/s)` and warns below 120 MB/s. `/api/doctor?disk=1` exposes the same check.
+- `plan_model` looks up the saved probe for `profile.disk_path` (up to 30 days old) and uses its sequential throughput instead of the disk-kind table when estimating speed for `mmap` and hybrid plans; `plan_for_model(..., disk_bw_gbs=None, measured=None)` stays pure and testable.
+
+Caveats: `llama-bench` numbers depend on the quant, backend, GPU offload and build; a single `-ngl` measurement does not model prompt-processing differences from `llama-server` batching, Flash Attention kernel fallbacks or KV-cache quantization overhead. A `benchmarks.json` entry is only reused for the same KV type and context bucket — re-run `ktx qualify` after changing engine builds or quant files.
+
+## Model catalog and downloads
+
+`ktx pull --list` shows the curated presets (references, not guarantees — the resolver matches files in each repo's tree at run time):
+
+| id | Title | Kind | ~Size |
+|---|---|---|---|
+| `qwen2.5-0.5b` | Qwen2.5 0.5B Instruct | llm | 0.46 GB |
+| `qwen3-0.6b` | Qwen3 0.6B | llm | 0.37 GB |
+| `qwen3-4b` | Qwen3 4B | llm | 2.33 GB |
+| `qwen3-8b` | Qwen3 8B | llm | 4.68 GB |
+| `qwen2.5-vl-3b` | Qwen2.5-VL 3B Instruct (vision) | vision | 3.05 GB |
+| `nomic-embed` | nomic-embed-text v1.5 | embedding | 0.14 GB |
+| `qwen3-coder-30b` | Qwen3 Coder 30B A3B Instruct | llm | 18.60 GB |
+| `gpt-oss-20b` | gpt-oss 20B (MXFP4) | llm | 12.10 GB |
+| `devstral-small` | Devstral Small 2507 | llm | 13.35 GB |
+
+How a download is resolved and stored:
+
+- `ktx pull <preset>` asks the Hugging Face API for the repo tree at the revision (default `main`), picks the preset's quant pattern(s) (e.g. `*Q4_K_M.gguf`, `mmproj*.gguf` for vision, `nomic-embed*.gguf` / `*.gguf` for embeddings), and lists files with sizes and SHA-256 from the LFS metadata.
+- `ktx pull owner/repo` treats the argument as a Hugging Face repo (default revision `main`) and looks for files matching the default GGUF patterns; `--file PATH` (repeatable) names exact files, `--include GLOB` (repeatable) widens or narrows the match.
+- Files are written under `<dest or models dir>/<preset id or repo folder>/`, each as `<name>.part` while downloading then renamed into place. Existing identical files (same size and SHA-256) are skipped, `--force` re-downloads, `--no-resume` starts over instead of sending a `Range: bytes=<offset>-` request, `--no-verify` skips SHA-256 checking (not recommended). A SHA-256 mismatch deletes the bad file and the `.part`; an incomplete response keeps the `.part` so a later run resumes.
+- `ktx-pull.json` in the destination folder records the repo, revision, URL, size and SHA-256 of each pulled file. `ktx verify --hash` cross-checks it, and `ktx dedupe` / `ktx gc` can reclaim duplicates and stale partials.
+- `--dry-run` resolves and prints the file plan and needed bytes without downloading; `--json` prints machine-readable output.
+- Gated repositories: accept the license on the website and pass `--token` or set `HF_TOKEN` (also `HUGGING_FACE_HUB_TOKEN`, `HUGGINGFACE_TOKEN`). `KTX_HF_ENDPOINT` overrides the Hugging Face base (used by tests with a local HTTP stub).
+- Downloads are HTTP(S) via `urllib` only; there is no model-file code execution and no closed-runtime `.ktpack` pack/unpack reimplementation.
+
+## Model store maintenance
+
+- `ktx verify [model] [--hash]` — every model row in `models` is checked: file exists, shards exist, GGUF metadata parses, safetensors header length and JSON are valid, non-GGUF files are not empty, and `ktx-pull.json` sizes match. `--hash` computes SHA-256 of the whole file (4 MiB chunks) and compares it with the manifest. Exit code 1 if anything is wrong.
+- `ktx dedupe [--apply] [--deep]` — groups files by size and a fingerprint (for files ≤ 3 MiB: the whole file; otherwise first MiB + middle MiB + last MiB SHA-256), or by full SHA-256 with `--deep`. Dry run by default. `--apply` creates a hardlink to the kept copy (alphabetically first path) through a temporary `.ktxlink.tmp` + atomic replace, only within the same volume; already-linked files are reported as `linked`, cross-volume duplicates are skipped, and the kept copy is never removed.
+- `ktx gc [--apply] [--days N]` — lists stale `*.part` downloads under model roots, `*.ktxlink.tmp` leftovers, `<home>/logs/*.log` older than N days and `<home>/*.tmp` / `*.json.tmp`; only `--apply` deletes.
+- `ktx space` — per model root: existence, model count (resolved under that root), all files, bytes used, drive total/free, and which root is the pull target (the first root); plus duplicate groups and reclaimable GiB unless `--no-dupes`.
+
+## Report (`ktx report`)
+
+`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
+
 ## How the planner decides
 
-For each chat model at the requested context:
+For each chat model at the requested context (`ctx`) and KV type (`kv`):
 
-1. **VRAM budget** — GPU VRAM × 0.93, minus a fixed driver/desktop reserve, minus KV cache (layers × KV heads × (head dims) × ctx × bytes/element × 2) and a small activation buffer.
+1. **VRAM budget** — GPU VRAM × 0.93, minus a fixed driver/desktop reserve, minus KV cache (layers × KV heads × (head dims) × ctx × bytes/element × 2 × `parallel`) and a small activation buffer.
 2. **Weights placement**
    - `gpu` — weights + KV fit in VRAM.
    - `hybrid` — weights split between VRAM and system RAM budget.
-   - `mmap` — weights exceed VRAM + RAM budget; remainder is streamed from disk with mmap.
+   - `mmap` — weights exceed VRAM + RAM budget; remainder is streamed from disk with mmap (`--load-mode mmap`).
    - `cpu` — no usable GPU, model fits in RAM.
    - `runner` — non-LLM generators (image/video) that need their own runtime.
    - `companion` — helper files (mmproj projectors, VAE, text encoders, LoRAs, drafters, duplicates) that are not standalone chat models.
    - `unsupported` — e.g. NVFP4 weights on non-Blackwell GPUs, or a modality this tool cannot launch.
 3. **RAM budget** — `min(available RAM, total RAM × 0.6)` minus a reserve (default 2560 MiB, configurable `ram.reserve_mib`), minus the resident GPU-working-set estimate.
-4. **Context** — requested `ctx` is reduced to fit if necessary; `ctx_gpu_fits` lists the tested contexts that fit entirely in VRAM.
+4. **Context** — requested `ctx` is reduced to fit if necessary; `ctx_gpu_fits` lists the tested contexts that fit entirely in VRAM; KV-cache size scales with `parallel`.
 5. **Flags** — emits `-ngl`, `-c`, `-fa on`, `-ctk/-ctv`, `--n-cpu-moe N` for MoE hybrid/mmap, `--load-mode mmap` for mmap.
 6. **Speed estimate** — memory-bandwidth bound: `min(weights bytes actually touched per token / effective bandwidth)` across GPU/RAM/disk tiers, plus token overhead, with dense spills penalised harder than MoE active-expert spills. Reported as a low–high range.
+7. **Measured overrides** — if `benchmarks.json` has a record for this model at a nearby context and the same KV type, the speed range and label are replaced by the measurement (`speed_source="measured"`). If `diskprobe.json` has a recent probe for the model volume, its sequential read speed replaces the disk-kind table for mmap models (`disk_source="measured"`).
 
-Disk tier comes from the probe: `NVMe` 2.6 GB/s, `USB-NVMe` 0.4, `SSD` 0.9, `USB-SSD` 0.4, `HDD`/`USB-HDD` 0.12, unknown 1.0 GB/s (sequential reference numbers; the estimator applies its own efficiency factor).
+Disk tier fallback (when no probe exists): `NVMe` 2.6 GB/s, `USB-NVMe` 0.4, `SSD` 0.9, `USB-SSD` 0.4, `HDD`/`USB-HDD` 0.12, unknown 1.0 GB/s (sequential reference numbers; the estimator applies its own efficiency factor). A measured probe is always preferred when present and fresh (30 days).
 
 These are planning aids. Real throughput depends on engine build, drivers, quant kernels and the prompt.
 
@@ -152,13 +278,15 @@ These are planning aids. Real throughput depends on engine build, drivers, quant
 | `clean` (safe) | upstream `kt_ram.safe_clean` via `EmptyWorkingSet` on your own apps | flushes dirty pages with `sync` and lists candidates; the kernel already reclaims file-backed pages itself | `sync` + advisory; no privileged purge |
 | `clean --full` / `--deep` | runs upstream `kt_ram.smart_clean` / `full_clean` (UAC elevation when needed; Empty Standby List / page-cache purge as available) | still only `sync` unless `--deep` is run as root, where `--deep` writes `3` to `/proc/sys/vm/drop_caches` (page cache + reclaimable slab); run `sudo ktx ram clean --deep` | not supported (reports only) |
 
-Safety rules (safe mode): the current process and its ancestors (shell/terminal), any running `llama-*` model server and its children, the foreground app, system processes (the upstream `NEVER` list), processes owned by another user, and names listed in `ram.allow` (config) are never touched; processes with a working set below `--min-mib` (default 16 MiB) are skipped. Windows uses `EmptyWorkingSet`, so pages move to standby and return on demand — nothing is killed. Every clean appends a JSONL record to `~/.kinetrex-super/results/ram-clean.jsonl` (or `results_dir`). On Windows and Linux the kernel reclaims standby/page cache on demand, so a "small gain" note is normal.
+Safety rules (safe mode): the current process and its ancestors (shell/terminal), any running `llama-*` model server and its children, the foreground app, system processes (the upstream `NEVER` list), processes owned by another user, and names listed in `ram.allow` (config) are never touched; processes with a working set below `--min-mib` (default 16 MiB) are skipped. Windows uses `EmptyWorkingSet`, so pages move to standby and return on demand — nothing is killed. `ktx serve` / `ktx chat` / `ktx run` run a silent safe clean before launching the server unless `--no-free-ram` / `free_ram_on_launch=false`. Every clean appends a JSONL record to `~/.kinetrex-super/results/ram-clean.jsonl` (or `results_dir`). On Windows and Linux the kernel reclaims standby/page cache on demand, so a "small gain" note is normal.
 
 ## Doctor
 
 `ktx doctor` runs ~20 checks grouped as Runtime, Hardware, Memory, GPU, Storage, Engine, Models, Network, Power, Configuration and Recommendation. Every finding has a severity (`ok`, `info`, `warn`, `fail`), a detail line and a suggested fix. Exit codes: `0` all good, `1` at least one failure, `2` warnings when `--strict` is given (failures still return `1`).
 
 Checks include: Python version and optional packages, administrator/root status, config validity, CPU (threads, AVX2), RAM thresholds (under 7.5 GB fail, under 15 GB warn; free RAM vs reserve), page file/swap, GPU presence and NVIDIA driver age, VRAM vs RAM balance, model-disk kind and free space (USB or HDD with oversized models adds a warning), engine discovery and a `--list-devices` run, model counts / zero-byte / corrupt GGUF / orphan projectors, `port` and `dashboard_port` (a port used by this dashboard or the managed server counts as OK), Windows power plan / laptop battery, and which models are likely to thrash VRAM+RAM.
+
+`--disk` adds a Storage finding from `diskbench.measure` on the model disk: sequential and random read throughput, GB/s conversion, the saved probe path, and a warning when sequential throughput is below 120 MB/s (with a note to prefer GPU/hybrid placement or a local SSD). `--disk-mb N` sets the test file size (default 64). Quick mode skips recommendations; `--disk` works with or without `--quick`.
 
 ## Dashboard and API (`ktx dashboard`)
 
@@ -171,16 +299,16 @@ Binds to `127.0.0.1:8095` by default (`dashboard_port`). No third-party dependen
 | `/console` | GET | Built-in live control panel (hardware, RAM, models table, doctor, server) |
 | `/api/health` | GET | `{ok, app, version}` |
 | `/api/status` | GET | Hardware, RAM breakdown, pool budget, top processes, server status, model count |
-| `/api/models?ctx=8192&kv=q8` | GET | Scanned models with planner fields |
-| `/api/doctor?quick=1` | GET | Doctor report (`quick` skips recommendations) |
+| `/api/models?ctx=8192&kv=q8` | GET | Scanned models with planner fields, including `speed_source` (`estimate` or `measured`) and `measured` |
+| `/api/doctor?quick=1&disk=1` | GET | Doctor report (`quick` skips recommendation checks, `disk=1` measures the model disk) |
 | `/api/ram` | GET | RAM status, safe-clean plan, top processes, last clean log |
 | `/api/ram/clean` | POST | `{dry_run: true}` preview; `{dry_run: false}` safe clean. Never elevates |
-| `/api/server` | GET | Managed server status |
-| `/api/server/start` | POST | `{model, ctx, kv, port?}` — resolves the model, starts `llama-server` in the background |
+| `/api/server` | GET | Managed server status (never includes the API key) |
+| `/api/server/start` | POST | `{model, ctx, kv, port?}` — resolves the model and starts `llama-server` in the background with the configured parallel/jinja/vision settings |
 | `/api/server/stop` | POST | Stops the managed server |
 | `/api/chat` | POST | Proxies `messages` (and optional `max_tokens`, `temperature`, …) to the running server's `/v1/chat/completions` |
 
-CORS is permissive for GET (so `MODEL-ATLAS.html` opened from `file://` can read status). POST requests from non-local `Origin` headers are rejected with 403. The API never self-elevates. State files: `~/.kinetrex-super/server.json`; logs: `~/.kinetrex-super/logs/server-<port>.log`.
+CORS is permissive for GET (so `MODEL-ATLAS.html` opened from `file://` can read status). POST requests from non-local `Origin` headers are rejected with 403. The API never self-elevates. State files: `~/.kinetrex-super/server.json`, `serve.key`, `benchmarks.json`, `diskprobe.json`; logs: `~/.kinetrex-super/logs/server-<port>.log`.
 
 ### Live model atlas
 
@@ -201,39 +329,49 @@ Config file: `~/.kinetrex-super/config.json` (override the folder with `KTX_HOME
 | `kv` | `q8` | `f16`, `q8`, `lowloss` (maps to q8_0), `q4` |
 | `ctx` | `8192` | Requested context (>= 512) |
 | `host` / `port` | `127.0.0.1` / `8080` | `llama-server` bind address |
+| `parallel` | `1` | `llama-server --parallel` slots (1–64); KV-cache estimate multiplies by this |
+| `jinja` | `true` | Pass `--jinja` to `llama-server` |
+| `vision` | `true` | Auto-pair `mmproj*.gguf` for vision-capable plans |
+| `free_ram_on_launch` | `true` | Run a silent safe RAM clean before `serve`/`chat`/`run` start a server |
 | `dashboard_port` | `8095` | Web console / API port |
 | `engine_dir` | `""` | Force an engine folder |
 | `model_roots` | `[]` | Extra directories to scan for models (merged with env/workspace discovery) |
 | `atlas` | `""` | Path to `MODEL-ATLAS.html`; empty = auto-discover (cwd, repo, home, `KTX_ATLAS`) |
 | `results_dir` | `""` | RAM log directory; empty = `<home>/results` |
+| `image` | `{max_side: 768, reader: auto}` | Upstream chat image settings passed to the TUI (`reader`: `auto`, `ocr`, or `vision`) |
 | `ram.reserve_mib` | `2560` | RAM kept free for the OS/desktop |
 | `ram.allow` | `[]` | Process names never trimmed |
 | `ui.mode` | `auto` | Passed to the upstream chat UI (`auto`, or via `KT_UI`) |
 | `layout` | `auto` | `auto`, `fast`, `strict` for the chat UI |
 | `search`, `think` | — | Search-provider and thinking-budget settings passed through to the upstream UI |
 
-Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separated), `KTX_CTX`, `KTX_KV`, `KTX_PORT`, `KTX_HOME`, `KTX_ATLAS`, `KTX_API` (atlas bridge), `NO_COLOR`. Upstream UI variables (`KT_UI`, etc.) are honoured by `ktx chat`.
+Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separated), `KTX_CTX`, `KTX_KV`, `KTX_PORT`, `KTX_HOME`, `KTX_ATLAS`, `KTX_API` (atlas bridge), `KTX_HF_ENDPOINT` (Hugging Face base URL), `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` (download tokens), `SOURCE_DATE_EPOCH` (reproducible package builds), `NO_COLOR`. Upstream UI variables (`KT_UI`, etc.) are honoured by `ktx chat`.
 
 Model discovery order: `--models-dir` (API) → `KTX_MODELS_DIR` → `./local-models` walking up from cwd → `<home>/models`; plus `KTX_MODELS_EXTRA`, `model_roots` from config, and sibling workspace folders (`agentic-coding`, `coding`, `cybersecurity`, `general-and-summarization`, `image`, `video`, `sound`, `qwen4-bundle`) when present. Zero-byte files and `blobs`/`refs` cache folders are ignored; multi-shard files are grouped; safetensors folders are summarised as one entry. Scan results are cached under the ktx home.
 
-Engine discovery order: `engine_dir`/`KTX_ENGINE_DIR` → `<nearest>/engines/*` (walking up from cwd, repo, and the models folder) → `<repo>/engines`, `<repo>/bin` → `PATH` → user install locations (`%LOCALAPPDATA%\Programs\KineT-rex`, `~/.kinetrex`, `~/.local/share/kinetrex`, `/opt/kinetrex`). The first engine with `llama-server` wins.
+Engine discovery order: `engine_dir`/`KTX_ENGINE_DIR` → `<nearest>/engines/*` (walking up from cwd, repo, and the models folder) → `<repo>/engines`, `<repo>/bin` → `PATH` → user install locations (`%LOCALAPPDATA%\Programs\KineT-rex`, `~/.kinetrex`, `~/.local/share/kinetrex`, `/opt/kinetrex`). The first engine with `llama-server` wins; `ktx bench` and `ktx qualify` look for `llama-bench` inside that same engine folder (point `engine_dir` at an engine that ships both).
 
 ## Upstream compatibility
 
 - `tools/kinetrex/` is unmodified upstream code (Apache-2.0); see `LICENSE` and `packaging/THIRD_PARTY_NOTICES.md`.
-- `ktx chat` loads those modules and instantiates `kt_chat.Chat` against the managed server. Upstream's `kt_ram` is used on Windows by `ktx ram`.
-- Upstream `config.toml` settings are not read by `ktx`; `ktx` keeps its own JSON config. Pass UI layout via `ktx config --set layout=fast` and think/search values are available for future passthrough.
-- The upstream CLI (proprietary runtime features such as `pull`, `pack`, `unpack`, and its model presets) is not reimplemented. `ktx` is additive.
+- `ktx chat` loads those modules and instantiates `kt_chat.Chat` against the managed server with the upstream keyword arguments (model list/loaders, KV context fitting, RAM settings, thinking/search/autosave toggles, layout, mouse, fullscreen).
+- Upstream's `kt_ram` is used on Windows by `ktx ram`.
+- Upstream `config.toml` settings are not read by `ktx`; `ktx` keeps its own JSON config.
+- `ktx pull` covers the upstream catalog/download workflow with local presets, any Hugging Face GGUF repo, resume and SHA-256 verification. The closed-runtime `.ktpack` pack/unpack format is intentionally **not** reimplemented (it targets a closed binary; only plain GGUF/safetensors models are handled).
+- `ktx serve` exposes equivalent flags to upstream `kinetrex serve` (`--ctx`, `--port`, `--host`, `--parallel`, `--jinja`, `--mmproj`, `--embeddings`, `--auth`, `--dry-run`/`--print-only`, `--wait`) and prints the plan before launching.
 
 ## Limitations and notes
 
-- Speed and fit numbers are estimates from a transparent model, not benchmarks.
-- `llama-server` may disable Flash Attention for some architectures on some backends (for example Vulkan with fused MoE operations). The planner's speed estimate does not model that kernel-level detail.
+- Speed and fit numbers are estimates from a transparent model unless marked `measured` (via `ktx bench` / `ktx qualify` / `doctor --disk`); even measured `llama-bench` numbers are a single-model, single-quant snapshot.
+- `llama-server` may disable Flash Attention for some architectures on some backends (for example Vulkan with fused MoE operations). Neither the estimator nor `llama-bench -fa on` necessarily reflects that kernel-level fallback.
 - NVFP4 checkpoints need a Blackwell-class GPU; on an RTX 3060 the planner marks them `unsupported`.
-- Streaming weights from a USB-bridged SSD or HDD is slow; `ktx doctor` warns when oversized models live on such a disk.
+- Streaming weights from a USB-bridged SSD or HDD is slow; `ktx doctor` warns when oversized models live on such a disk, and `ktx doctor --disk` measures the real bandwidth.
 - `ktx ram clean --full/--deep` requires elevation; the dashboard API intentionally exposes only safe mode.
-- Linux support is implemented from kernel interfaces (`/proc`, `/sys`) and covered by unit tests, but this fork was built and smoke-tested on Windows. Linux binaries are produced by the included CI workflow and `build.sh`.
+- `ktx dedupe --apply` only hardlinks files on the same volume and never removes the kept copy; cross-volume duplicates are reported as skipped. `ktx gc` and `ktx dedupe` are dry runs unless `--apply` is passed.
+- `ktx pull` depends on the public Hugging Face API and on each repo's actual file names; presets are resolved via glob patterns at run time and can fail if an upstream repo is renamed or gated. Gated repos need `--token` / `HF_TOKEN`.
+- Linux support is implemented from kernel interfaces (`/proc`, `/sys`) and covered by unit tests; the Linux binary and `.deb` / Arch / RPM / tarball packages are built in CI. The pure-Python package builders (deb `ar` archive, Arch `.pkg.tar.*`, portable tarball) are unit-tested on Windows too, but `rpmbuild`/`dpkg-deb`/`makepkg` installation was not available on the development machine, so package installation itself is validated by CI rather than locally.
 - `ktx serve` and `ktx chat` need an actual `llama-server` binary and enough memory for the model you pick. Starting a 25 GB model on a 12 GB GPU + 16 GB RAM machine will work only through slow mmap paging.
+- `ktx bench`/`ktx qualify` need `llama-bench` in the selected engine folder; a different engine without it fails with a clear message.
 
 ## License
 

@@ -112,7 +112,7 @@ def api_status(cfg: Config) -> dict[str, Any]:
 
 
 def api_models(cfg: Config, ctx: int | None = None, kv: str | None = None) -> dict[str, Any]:
-    from .planner import plan_for_model
+    from .planner import plan_model
     from .gguf import auto_pick
     p = _profile()
     models = _models()
@@ -120,13 +120,14 @@ def api_models(cfg: Config, ctx: int | None = None, kv: str | None = None) -> di
     kv = kv or cfg.get("kv") or "q8"
     rows = []
     for m in models:
-        pl = plan_for_model(m, p, ctx, kv)
+        pl = plan_model(m, p, ctx, kv, parallel=int(cfg.get("parallel") or 1))
         rows.append({
             "id": m.id, "name": m.name, "path": m.path, "size_gib": m.size_gib, "category": m.category,
             "special": m.special, "family": m.family, "arch": m.arch, "quant": m.quant_label,
             "context_length": m.context_length, "layers": m.layers, "experts": m.experts,
             "folder": m.folder, "shards": len(m.shards),
             "placement": pl["placement"], "verdict": pl["verdict"], "speed_label": pl["speed_label"],
+            "speed_source": pl.get("speed_source", "estimate"), "measured": pl.get("measured"),
             "gpu_layers": pl.get("gpu_layers"), "total_layers": pl.get("total_layers"),
             "gpu_part_gib": pl.get("gpu_part_gib"), "ram_part_gib": pl.get("ram_part_gib"),
             "disk_part_gib": pl.get("disk_part_gib"), "kv_gib": pl.get("kv_gib_at_ctx"),
@@ -137,14 +138,14 @@ def api_models(cfg: Config, ctx: int | None = None, kv: str | None = None) -> di
 
 
 def _find_model(cfg: Config, key: str):
-    from .planner import plan_for_model
+    from .planner import plan_model
     models = _models()
     k = (key or "").strip().lower()
     if not k:
         return None, None
     for m in models:
         if m.id.lower() == k:
-            return m, plan_for_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"))
+            return m, plan_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"), parallel=int(cfg.get("parallel") or 1))
     matches = [m for m in models if k in m.name.lower() or k in m.path.lower() or k == m.folder.lower()]
     if not matches:
         return None, None
@@ -152,7 +153,7 @@ def _find_model(cfg: Config, key: str):
     order = {"llm": 0, "security": 1, "vision": 2}
     matches.sort(key=lambda m: (order.get(m.category, 9), m.size_gib))
     m = matches[0]
-    return m, plan_for_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"))
+    return m, plan_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"), parallel=int(cfg.get("parallel") or 1))
 
 
 # ---------------------------------------------------------------- HTTP handler
@@ -244,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api_models(cfg, ctx, kv))
             if path == "/api/doctor":
                 from .doctor import run_doctor
-                rep = run_doctor(cfg, quick=qs.get("quick", ["0"])[0] == "1")
+                rep = run_doctor(cfg, quick=qs.get("quick", ["0"])[0] == "1", disk=qs.get("disk", ["0"])[0] == "1")
                 return self._json(rep.to_dict())
             if path == "/api/ram":
                 from . import ramtool
@@ -307,8 +308,9 @@ class Handler(BaseHTTPRequestHandler):
                         plan["kv"] = body["kv"]
                     plan2 = plan
                     if ctx != plan.get("ctx_pick"):
-                        from .planner import plan_for_model
-                        plan2 = plan_for_model(m, _profile(), ctx, plan.get("kv") or cfg.get("kv"))
+                        from .planner import plan_model
+                        plan2 = plan_model(m, _profile(), ctx, plan.get("kv") or cfg.get("kv"),
+                                           parallel=int(cfg.get("parallel") or 1))
                     st = srv.start(e.dir, plan2, cfg, port=int(body.get("port") or cfg.get("port") or 8080),
                                    ctx=ctx, wait=False)
                 return self._json(st)

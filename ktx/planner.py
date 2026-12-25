@@ -130,8 +130,14 @@ def _ram_bw_gbs(p: Profile) -> float:
     return 24.0  # effective DDR4/DDR5 dual-channel bandwidth for CPU inference
 
 
-def _disk_bw_gbs(p: Profile) -> float:
-    """Raw sequential read speed (GB/s) of the model disk (conservative)."""
+def _disk_bw_gbs(p: Profile, measured: float | None = None) -> float:
+    """Raw sequential read speed (GB/s) of the model disk.
+
+    A fresh `ktx doctor --disk` measurement (diskprobe.json) wins; otherwise
+    the conservative kind table is used.
+    """
+    if measured and measured > 0:
+        return float(measured)
     kind = (p.disk_kind or "").lower()
     if "usb" in kind:
         # USB mass storage: UAS ~400 MB/s, USB2/bridge chips far less
@@ -169,13 +175,14 @@ def _fmt_tps_range(lo: float, hi: float) -> str:
 
 
 def _plan_estimate_speed(m: ModelInfo, p: Profile, gpu_bytes: float, ram_bytes: float,
-                         disk_bytes: float, total_bytes: float) -> tuple[float, float, str] | None:
+                         disk_bytes: float, total_bytes: float,
+                         disk_bw: float | None = None) -> tuple[float, float, str] | None:
     """Return (low, high, label) or None when not applicable."""
     if total_bytes <= 0:
         return None
     bw_gpu_raw = _gpu_bw_gbs(p)
     bw_ram = _ram_bw_gbs(p)
-    bw_disk = _disk_bw_gbs(p)
+    bw_disk = _disk_bw_gbs(p, disk_bw)
     moe = is_moe(m)
     f = active_fraction(m)
     # Achievable fractions of peak bandwidth (memory bound decode):
@@ -203,16 +210,18 @@ def _plan_estimate_speed(m: ModelInfo, p: Profile, gpu_bytes: float, ram_bytes: 
     return round(lo, 2), round(hi, 2), _fmt_tps_range(lo, hi)
 
 
-def _choose_ctx(m: ModelInfo, p: Profile, prefer: int, kv: str, buf_mb: float) -> tuple[int, list[int]]:
+def _choose_ctx(m: ModelInfo, p: Profile, prefer: int, kv: str, buf_mb: float,
+                parallel: int = 1) -> tuple[int, list[int]]:
     """Pick the context that fits best (prefer given ctx), plus the list of GPU-only ctx options."""
     usable = usable_vram_mb(p)
     grid = [2048, 4096, 8192, 16384, 32768, 65536, 131072]
     if m.context_length:
         grid = [g for g in grid if g <= max(m.context_length, 2048)]
+    slots = max(1, int(parallel or 1))
     gpu_opts = []
     if usable > 0:
         for g in grid:
-            if m.size_gib * 1024 + kv_mb(m, g, kv) + buf_mb <= usable:
+            if m.size_gib * 1024 + kv_mb(m, g, kv) * slots + buf_mb <= usable:
                 gpu_opts.append(g)
     want = prefer if prefer in grid else min(grid, key=lambda g: abs(g - prefer))
     # prefer: largest grid value <= prefer that still fits in VRAM-only; if none, keep want but note spill
@@ -221,10 +230,17 @@ def _choose_ctx(m: ModelInfo, p: Profile, prefer: int, kv: str, buf_mb: float) -
     return pick, gpu_opts
 
 
-def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8") -> dict[str, Any]:
-    """Return a full placement plan dict."""
+def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8",
+                   parallel: int = 1, disk_bw_gbs: float | None = None,
+                   measured: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return a full placement plan dict.
+
+    This is the pure/deterministic core. `plan_model()` adds the measured
+    benchmark and disk-probe lookups used by the CLI and dashboard.
+    """
     ctx_pref = ctx or 8192
     kv = _norm_kv(kv)
+    slots = max(1, int(parallel or 1))
     size_mb = m.size_gib * 1024
     usable = usable_vram_mb(p)
     ram_budget = ram_budget_mb(p)
@@ -239,8 +255,9 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
         "ram_total_gib": round(p.ram_total_mb / 1024, 1), "ram_budget_gib": round(ram_budget / 1024, 2),
         "placement": "gpu", "verdict": "", "gpu_layers": m.layers or 0, "total_layers": m.layers or 0,
         "gpu_part_gib": 0.0, "ram_part_gib": 0.0, "disk_part_gib": 0.0,
-        "kv_gib_at_ctx": round(kv_mb(m, ctx_pref, kv) / 1024, 2), "compute_gib": round(buf_mb / 1024, 2),
+        "kv_gib_at_ctx": round(kv_mb(m, ctx_pref, kv) * slots / 1024, 2), "compute_gib": round(buf_mb / 1024, 2),
         "ctx_pick": ctx_pref, "ctx_gpu_fits": [], "speed_label": "—", "speed_low": None, "speed_high": None,
+        "speed_source": "estimate", "measured": None, "parallel": slots,
         "note": "", "flags": [], "estimated": True,
     }
 
@@ -303,9 +320,9 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
         return out
 
     # --- chat / LLM models
-    # ctx pick
-    ctx_pick, gpu_opts = _choose_ctx(m, p, ctx_pref, kv, buf_mb)
-    kvm = kv_mb(m, ctx_pick, kv)
+    # ctx pick (KV cache scales with the number of parallel slots)
+    ctx_pick, gpu_opts = _choose_ctx(m, p, ctx_pref, kv, buf_mb, parallel=slots)
+    kvm = kv_mb(m, ctx_pick, kv) * slots
     out["ctx_pick"] = ctx_pick
     out["ctx_gpu_fits"] = gpu_opts
     out["kv_gib_at_ctx"] = round(kvm / 1024, 2)
@@ -361,7 +378,7 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
     elif placement == "cpu":
         flags = [f"-c {ctx_pick}", "-fa on", f"-ctk {kv}", f"-ctv {kv}"]
 
-    sp = _plan_estimate_speed(m, p, gpu_part, ram_part, disk_part, size_mb)
+    sp = _plan_estimate_speed(m, p, gpu_part, ram_part, disk_part, size_mb, disk_bw=disk_bw_gbs)
     speed_label = sp[2] if sp else "—"
     if placement == "mmap":
         speed_label += " (SSD-bound, est.)"
@@ -386,9 +403,69 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
         gpu_part_gib=round(gpu_part / 1024, 2), ram_part_gib=round(ram_part / 1024, 2),
         disk_part_gib=round(disk_part / 1024, 2), spill_gib=round(spill_gib, 2),
         speed_label=speed_label, speed_low=sp[0] if sp else None, speed_high=sp[1] if sp else None,
-        note=note.strip(), flags=flags,
+        speed_source="estimate", note=note.strip(), flags=flags,
     )
+    if measured:
+        apply_measured(out, measured)
     return out
+
+
+def apply_measured(plan: dict[str, Any], rec: dict[str, Any] | None) -> dict[str, Any]:
+    """Replace the analytical speed range with a llama-bench measurement when present."""
+    if not rec:
+        return plan
+    try:
+        tg = float(rec.get("tg_tps") or 0)
+        pp = float(rec.get("pp_tps") or 0)
+    except (TypeError, ValueError):
+        return plan
+    if tg <= 0 and pp <= 0:
+        return plan
+    if tg > 0:
+        plan["speed_low"] = round(tg * 0.9, 2)
+        plan["speed_high"] = round(tg * 1.1, 2)
+        label = f"{tg:.1f} tok/s measured"
+        if pp > 0:
+            label += f" · prompt {pp:.0f} t/s"
+        plan["speed_label"] = label
+        plan["speed_source"] = "measured"
+        plan["estimated"] = False
+    else:
+        plan["speed_label"] = f"prompt {pp:.0f} t/s measured"
+        plan["speed_source"] = "measured"
+        plan["estimated"] = False
+    plan["measured"] = {
+        "tg_tps": tg if tg > 0 else None, "pp_tps": pp if pp > 0 else None,
+        "ctx": rec.get("ctx"), "kv": rec.get("kv"), "at": rec.get("at"), "when": rec.get("when"),
+    }
+    return plan
+
+
+def plan_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8",
+               parallel: int = 1, use_measured: bool = True) -> dict[str, Any]:
+    """Plan a model using measured data when available.
+
+    * disk read bandwidth from a fresh `ktx doctor --disk` probe for the model volume
+    * generation/prompt throughput from `ktx bench` for this model / ctx / kv
+    """
+    kvn = _norm_kv(kv)
+    disk_bw = None
+    if use_measured:
+        try:
+            from . import diskbench
+            disk_bw = diskbench.lookup_for(p.disk_path)
+        except Exception:  # noqa: BLE001
+            disk_bw = None
+    pl = plan_for_model(m, p, ctx, kvn, parallel=parallel, disk_bw_gbs=disk_bw)
+    if use_measured:
+        try:
+            from . import benchstore
+            rec = benchstore.lookup(m.id, int(pl.get("ctx_pick") or ctx or 8192), kvn)
+            if rec:
+                apply_measured(pl, rec)
+        except Exception:  # noqa: BLE001
+            pass
+    return pl
 
 
 def _is_blackwell(p: Profile) -> bool:

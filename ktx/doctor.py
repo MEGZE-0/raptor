@@ -243,6 +243,30 @@ def _check_disk(p: Profile) -> list[Finding]:
     return out
 
 
+def _check_disk_speed(p: Profile, mb: int = 64) -> list[Finding]:
+    """Measure real sequential + random 2 MiB read speed of the model disk and persist it for the planner."""
+    from . import diskbench
+    target = p.disk_path or str(os.getcwd())
+    try:
+        rec = diskbench.measure(target, mb=mb)
+    except Exception as e:  # noqa: BLE001
+        return [Finding("disk-speed", "Model disk speed", "warn", f"could not measure {target}: {e}",
+                        "Pick another folder in the config or run `ktx doctor --disk` from the drive that holds models.",
+                        "storage")]
+    seq = rec.get("seq_mbs") or 0.0
+    rnd = rec.get("rand_mbs") or 0.0
+    status = "ok"
+    fix = ""
+    if seq and seq < 120:
+        status = "warn"
+        fix = "Slow reads: models streamed from this disk for mmap placement will generate very slowly. Prefer GPU/RAM fits or a faster disk."
+    elif seq and seq < 400:
+        status = "info"
+    detail = (f"{target}: {seq:.0f} MB/s sequential, {rnd:.0f} MB/s random 2 MiB reads "
+              f"({rec.get('method', '?')}, {rec.get('size_mb')} MiB test file); saved for the planner")
+    return [Finding("disk-speed", "Model disk speed", status, detail, fix, "storage")]
+
+
 def _check_engines(cfg: Config) -> list[Finding]:
     from . import engines as eng
     out = []
@@ -460,7 +484,8 @@ def _check_recommendations(p: Profile) -> list[Finding]:
 
 # ---------------------------------------------------------------- runner
 
-def run_doctor(cfg: Config | None = None, quick: bool = False) -> Report:
+def run_doctor(cfg: Config | None = None, quick: bool = False, disk: bool = False,
+               disk_mb: int = 64) -> Report:
     from . import __version__
     t0 = time.perf_counter()
     cfg = cfg or Config()
@@ -480,6 +505,8 @@ def run_doctor(cfg: Config | None = None, quick: bool = False) -> Report:
         ("power", lambda: _check_power(p)),
         ("config", lambda: _check_env(cfg)),
     ]
+    if disk:
+        groups.append(("storage", lambda: _check_disk_speed(p, mb=disk_mb)))
     if not quick:
         groups.append(("recommendation", lambda: _check_recommendations(p)))
     for cat, fn in groups:
