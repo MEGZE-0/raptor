@@ -1,4 +1,4 @@
-"""Cross-platform RAM tooling for KineT-rex Super.
+"""Cross-platform RAM tooling for RAPTOR (ktx).
 
 Windows: wraps the upstream `tools/kinetrex/kt_ram.py` (Apache-2.0) - the same
 "Empty" menu as Sysinternals RAMMap (trim working sets, flush modified list,

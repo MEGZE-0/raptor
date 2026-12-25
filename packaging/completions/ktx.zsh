@@ -1,5 +1,5 @@
 #compdef ktx
-# zsh completion for ktx (KineT-rex Super) — install as
+# zsh completion for ktx (RAPTOR) — install as
 # /usr/share/zsh/vendor-completions/_ktx or in a directory on $fpath.
 
 _ktx() {

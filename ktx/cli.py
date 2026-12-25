@@ -1,4 +1,4 @@
-"""Command line interface for KineT-rex Super (`ktx` / `python -m ktx`)."""
+"""Command line interface for RAPTOR (`ktx` / `python -m ktx`)."""
 from __future__ import annotations
 
 import argparse
@@ -91,10 +91,10 @@ def cmd_home(args, cfg: Config) -> int:
     p = _profile(cfg)
     models = _models()
     pick, _ = _resolve_model(cfg.get("model") or None)
-    line = paint("KINET-REX · SUPER", "bold", "amber") + paint(f"  v{__version__}", "dim")
+    line = paint("RAPTOR", "bold", "amber") + paint(f"  v{__version__}", "dim")
     _out()
     _out("  " + line)
-    _out(paint("  local inference cockpit — lighter, cross-platform, with RAM tools & doctor", "dim"))
+    _out(paint("  Local inference, evolved. — self-learning local LLM cockpit with RAM tools & doctor", "dim"))
     _out()
     gpu = p.gpu
     hw = (f"{p.os_name} {p.os_version} · {p.cpu_name or '?'} ({p.cpu_threads} threads) · "
@@ -1704,8 +1704,8 @@ def cmd_train(args, cfg: Config) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     from . import __version__ as ver
-    ap = argparse.ArgumentParser(prog="ktx", description="KineT-rex Super - local LLM cockpit: fit planner, RAM tools, doctor, server & chat.")
-    ap.add_argument("--version", action="version", version=f"ktx {ver} (kinetrex-super)")
+    ap = argparse.ArgumentParser(prog="ktx", description="RAPTOR - local LLM cockpit (ktx): fit planner, RAM tools, doctor, server & chat.")
+    ap.add_argument("--version", action="version", version=f"ktx {ver} (RAPTOR local AI cockpit)")
     sub = ap.add_subparsers(dest="cmd")
 
     def add(name: str, help_: str, fn, aliases: tuple[str, ...] = ()):
@@ -1961,7 +1961,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("atlas", "print the path of MODEL-ATLAS.html", cmd_atlas)
 
-    p = add("version", "print version", lambda a, c: (_out(f"kinetrex-super {ver}"), 0)[1])
+    p = add("version", "print version", lambda a, c: (_out(f"raptor {ver} (ktx)"), 0)[1])
     return ap
 
 

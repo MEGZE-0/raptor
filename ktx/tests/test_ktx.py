@@ -213,7 +213,7 @@ def test_doctor_runs_without_crashing(monkeypatch, tmp_path):
     assert rep.counts()["fail"] >= 1
     assert rep.exit_code() == 1
     txt = doctor.render_report(rep, verbose=True, use_color=False)
-    assert "KineT-rex Super" in txt and "FAIL" in txt
+    assert "RAPTOR" in txt and "FAIL" in txt
 
 
 def test_doctor_flags_usb_disk_for_big_models(monkeypatch, tmp_path):
@@ -374,7 +374,7 @@ def test_cli_parser_and_version(capsys):
     from ktx import cli
     rc = cli.main(["version"])
     assert rc == 0
-    assert "kinetrex-super" in capsys.readouterr().out
+    assert "raptor" in capsys.readouterr().out
     rc = cli.main(["--version"]) if False else 0  # argparse version raises SystemExit; covered by subprocess smoke
     ap = cli.build_parser()
     args = ap.parse_args(["ram", "clean", "--dry-run", "--deep"])

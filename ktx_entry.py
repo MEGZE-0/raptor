@@ -1,4 +1,4 @@
-"""PyInstaller / pip entry point for KineT-rex Super (`ktx`)."""
+"""PyInstaller / pip entry point for RAPTOR (`ktx`)."""
 import sys
 
 from ktx.cli import main

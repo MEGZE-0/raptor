@@ -1208,7 +1208,7 @@ def explain_text(ex: dict[str, Any]) -> str:
 def status_text(st: dict[str, Any]) -> str:
     lc = st.get("config") or {}
     onoff = lambda b: "on" if b else "off"  # noqa: E731
-    lines = ["KINETREX · LEARN — self-learning harness"]
+    lines = ["RAPTOR · LEARN — self-learning harness"]
     reason = st.get("reason") or "initial"
     lines.append(f"  playbook   v{st.get('version', 0)} · {st.get('skill_count', 0)} skill(s) · last change: {reason}")
     if st.get("last_delta") is not None and st.get("tasks"):

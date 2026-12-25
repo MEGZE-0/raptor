@@ -1,4 +1,4 @@
-# Maintainer: KineT-rex Super contributors
+# Maintainer: RAPTOR (ktx) contributors
 #
 # Arch Linux PKGBUILD for ktx (binary package built from the portable Linux
 # release tarball; the same binary that packaging/linux/mkpkg.py packages as a
@@ -14,10 +14,10 @@
 # you fork or move the project.
 
 pkgname=ktx
-pkgver=2.3.0
+pkgver=2.4.0
 _pkgrel=1
 pkgrel=$_pkgrel
-pkgdesc="KineT-rex Super (ktx) - local LLM cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)"
+pkgdesc="RAPTOR (ktx) - local AI cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)"
 arch=('x86_64')
 url="https://github.com/OWNER/kinetrex-super"
 license=('Apache-2.0')

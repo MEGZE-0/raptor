@@ -1,4 +1,4 @@
-# bash completion for ktx (KineT-rex Super) — install as
+# bash completion for ktx (RAPTOR) — install as
 # /usr/share/bash-completion/completions/ktx or source from ~/.bashrc.
 _ktx() {
     local cur prev words cword

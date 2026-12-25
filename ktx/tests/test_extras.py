@@ -739,13 +739,14 @@ def test_report_build_and_escape(env_home):
                       params=3_000_000_000, arch="qwen3")
     benchstore.save_benchmark("evil", 8192, "q8", {"pp_tps": 500.0, "tg_tps": 33.3})
     rep = report.build_report(cfg, profile=make_profile(), models=[evil], ctx=8192, kv="q8", with_doctor=False)
-    assert rep["app"] == "kinetrex-super" and rep["models"]["count"] == 1
+    assert rep["app"] == "raptor" and rep["models"]["count"] == 1
+    assert rep["brand"]["name"] == "RAPTOR" and rep["brand"]["mascot"] == "pixel flaming skull"
     assert rep["hardware"]["gpu"].startswith("NVIDIA") and rep["hardware"]["vram_gb"] == 12.0
     assert rep["benchmarks"]["evil"]["8192:q8"]["tg_tps"] == 33.3
     row = rep["models"]["rows"][0]
     assert row["speed_source"] == "measured" and "measured" in row["speed_label"]
     html_doc = report.render_html(rep)
-    assert html_doc.startswith("<!doctype html>") and "KINETREX" in html_doc
+    assert html_doc.startswith("<!doctype html>") and "RAPTOR" in html_doc and "data:image/svg+xml" in html_doc
     assert "<script>alert(1)</script>" not in html_doc and "&lt;script&gt;alert(1)&lt;/script&gt;" in html_doc
     assert "no external" in html_doc.lower() or "Generated offline" in html_doc
     assert "Measured benchmarks" in html_doc and "33.3" in html_doc
@@ -755,7 +756,7 @@ def test_report_build_and_escape(env_home):
     jp = report.write_report(rep, _home / "rep.json", as_html=False)
     loaded = json.loads(jp.read_text(encoding="utf-8"))
     assert loaded["models"]["rows"][0]["id"] == "evil"
-    assert report.default_report_path("2.1.0", as_html=True).name.startswith("kinetrex-super-report-")
+    assert report.default_report_path("2.1.0", as_html=True).name.startswith("raptor-report-")
     # doctor section renders when included
     cfg2 = ktx_config.Config()
     cfg2.data.setdefault("engine_dir", str(_home / "nope"))
@@ -881,7 +882,7 @@ def test_cli_pull_list_and_report_and_help(env_home, capsys):
     out = capsys.readouterr().out
     assert "qwen3-4b" in out and "nomic-embed" in out
     # version bump check
-    assert __version__ == "2.3.0"
+    assert __version__ == "2.4.0"
 
 
 # ---------------------------------------------------------------- Linux packaging builders
@@ -962,3 +963,74 @@ def test_linux_package_builders(tmp_path):
     # --- missing binary is a clean error
     with pytest.raises(SystemExit):
         mk.build_deb(out, "9.9.9", ROOT, tmp_path / "does-not-exist")
+
+# ---------------------------------------------------------------- RAPTOR brand
+
+def test_brand_pixel_skull_and_svg():
+    from ktx import brand
+    for rows, w, h in ((brand.SKULL_ROWS, 24, 28), (brand.SKULL_MINI_ROWS, 12, 15)):
+        assert len(rows) == h and all(len(r) == w for r in rows)
+        assert set("".join(rows)) <= set(brand.PIXEL) | {"."}
+    svg = brand.skull_svg(120, tile=True)
+    assert 'shape-rendering="crispEdges"' in svg and 'viewBox="0 0 256 256"' in svg
+    assert 'width="120" height="120"' in svg
+    assert brand.PIXEL["Y"] in svg and brand.PIXEL["B"] in svg and brand.PIXEL["K"] in svg
+    plain = brand.mini_svg(48)
+    assert 'viewBox="0 0 12 15"' in plain and 'width="38.4" height="48"' in plain
+    assert "linearGradient" not in plain and "crispEdges" in plain
+    # per-uid ids so two marks can live on the same page without collisions
+    assert 'id="rba"' in brand.skull_svg(tile=True, uid="a") and 'id="rbb"' in brand.skull_svg(tile=True, uid="b")
+    fav = brand.favicon_svg()
+    assert fav.startswith("<svg") and 'width="64" height="64"' in fav
+    assert brand.favicon_uri().startswith("data:image/svg+xml,")
+    lock = brand.lockup_svg()
+    assert "RAPTOR" in lock and brand.TAGLINE.upper() in lock
+    am = brand.ascii_mark()
+    assert am.isascii() and "@" in am and len(am.splitlines()) == 15
+    d = brand.as_dict()
+    assert d["app"] == "raptor" and d["engine"] == "ktx" and d["palette"]["amber"] == "#FFA13A"
+    assert "--amber:" in brand.css_vars() and "--void:" in brand.css_vars()
+
+
+def test_dashboard_and_report_serve_raptor_brand(env_home, tmp_path, monkeypatch):
+    import urllib.request
+    from ktx import __version__, brand, dashboard
+    monkeypatch.setenv("KTX_HOME", str(tmp_path / "brandhome"))
+    cfg = ktx_config.Config()
+    Handler = dashboard.Handler
+
+    class H(Handler):
+        def log_message(self, *a):
+            return
+
+    H.cfg = cfg
+    H.atlas = None
+    httpd = HTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        with urllib.request.urlopen(base + "/api/health", timeout=5) as r:
+            health = json.loads(r.read().decode("utf-8"))
+        assert health["ok"] is True and health["app"] == "raptor"
+        assert health["version"] == __version__ and health["name"] == "RAPTOR"
+        with urllib.request.urlopen(base + "/api/brand", timeout=5) as r:
+            bd = json.loads(r.read().decode("utf-8"))
+        assert bd["mascot"] == "pixel flaming skull" and bd["tagline"] == brand.TAGLINE
+        with urllib.request.urlopen(base + "/favicon.svg", timeout=5) as r:
+            assert "image/svg+xml" in r.headers.get("Content-Type", "")
+            fav = r.read().decode("utf-8")
+        assert fav.startswith("<svg") and 'shape-rendering="crispEdges"' in fav
+        with urllib.request.urlopen(base + "/logo.svg", timeout=5) as r:
+            logo = r.read().decode("utf-8")
+        assert logo.startswith("<svg") and 'viewBox="0 0 256 256"' in logo
+        with urllib.request.urlopen(base + "/console", timeout=5) as r:
+            page = r.read().decode("utf-8")
+        assert "RAPTOR" in page and "/favicon.svg" in page and brand.TAGLINE in page
+        assert "KineT-rex" not in page and "KINETREX" not in page
+        with urllib.request.urlopen(base + "/api/status", timeout=10) as r:
+            st = json.loads(r.read().decode("utf-8"))
+        assert st["app"] == "raptor" and st["brand"]["name"] == "RAPTOR"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

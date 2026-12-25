@@ -1,4 +1,4 @@
-# fish completion for ktx (KineT-rex Super) — install as
+# fish completion for ktx (RAPTOR) — install as
 # /usr/share/fish/vendor_completions.d/ktx.fish.
 
 set -l ktx_cmds home models fit doctor ram serve stop ps chat dashboard engines bench qualify pull run learn train verify dedupe gc space report config atlas version

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build KineT-rex Super (ktx) for Linux (and macOS) -> dist/ktx
+# Build RAPTOR (ktx) for Linux (and macOS) -> dist/ktx
 # Usage: ./build.sh [--clean] [--skip-tests]
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -9,14 +9,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import APP_NAME, __version__, brand
 from .config import Config
 
 _CSS = """
-:root{--bg:#0e1116;--panel:#161b22;--line:#2a313c;--fg:#e6edf3;--dim:#8b949e;--amber:#f0a020;--green:#3fb950;--red:#f85149;--blue:#58a6ff}
+:root{--bg:#0b0d10;--panel:#12161c;--line:#26303a;--fg:#f2efe9;--dim:#8e9baa;--amber:#ffa13a;--green:#6fe3a1;--red:#ff6b5e;--blue:#6fb4ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
 main{max-width:1180px;margin:0 auto;padding:28px 20px 60px}
-h1{font-size:22px;margin:0 0 2px;color:var(--amber);letter-spacing:.06em}h2{font-size:15px;margin:30px 0 10px;color:var(--blue);text-transform:uppercase;letter-spacing:.08em}
+h1{font-size:22px;margin:0 0 2px;color:var(--amber);letter-spacing:.06em;display:flex;align-items:center;gap:10px}
+h1 .mark{display:inline-flex;flex:none}h2{font-size:15px;margin:30px 0 10px;color:var(--blue);text-transform:uppercase;letter-spacing:.08em}
 .sub{color:var(--dim);font-size:12px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:18px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
@@ -90,7 +91,7 @@ def build_report(cfg: Config, profile: Any = None, models: list[Any] | None = No
         })
     rows.sort(key=lambda r: (-(r["size_gib"] or 0), r["name"]))
     out: dict[str, Any] = {
-        "app": "kinetrex-super", "version": __version__, "generated_at": time.time(),
+        "app": APP_NAME, "version": __version__, "brand": brand.as_dict(), "generated_at": time.time(),
         "generated": datetime.fromtimestamp(time.time(), tz=timezone.utc).isoformat(timespec="seconds"),
         "hardware": {
             "os": f"{p.os_name} {p.os_version}", "host": p.hostname, "arch": p.arch,
@@ -218,15 +219,17 @@ def render_html(rep: dict[str, Any]) -> str:
             f"training runtime: {'ready' if tr.get('venv_ready') else 'not set up (ktx train setup)'} · "
             f"detach: ktx train off") + "</p>")
 
+    mark = brand.favicon_svg().replace(' width="64" height="64"', ' width="40" height="40"')
     return ("<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>KineT-rex Super report · {_e(hw.get('host'))}</title><style>{_CSS}</style></head><body><main>"
-            f"<h1>KINETREX · SUPER — MACHINE REPORT</h1><p class='sub'>v{_e(rep.get('version'))} · generated {_e(rep.get('generated'))} UTC · "
+            f"<link rel='icon' type='image/svg+xml' href='{brand.favicon_uri()}'>"
+            f"<title>RAPTOR report · {_e(hw.get('host'))}</title><style>{_CSS}</style></head><body><main>"
+            f"<h1><span class='mark'>{mark}</span>RAPTOR — MACHINE REPORT</h1><p class='sub'>Local inference, evolved. · v{_e(rep.get('version'))} · generated {_e(rep.get('generated'))} UTC · "
             f"{_e(hw.get('host'))} · {_e(hw.get('os'))} · {_e(hw.get('cpu'))} ({_e(hw.get('threads'))} threads) · server {_e(srv_line)}</p>"
             f"<div class='cards'>{card_html}</div>"
             f"<h2>Models &amp; placement (ctx {_e((rep.get('settings') or {}).get('ctx'))} · KV {_e((rep.get('settings') or {}).get('kv'))})</h2>"
             "<p class='sub'>Speed values are analytical estimates unless marked measured (llama-bench via <code>ktx bench</code> / <code>ktx qualify</code>).</p>"
             f"{model_table}{bench_html}{probe_html}{learn_html}{train_html}{doctor_html}"
-            "<footer>Generated offline by ktx — no external assets, fonts or scripts. Embedded KineT-rex TUI modules: Apache-2.0.</footer>"
+            "<footer>Generated offline by RAPTOR (ktx) — no external assets, fonts or scripts. Embedded KineT-rex TUI modules: Apache-2.0 (Blaze-Workshop).</footer>"
             "</main></body></html>")
 
 
@@ -242,4 +245,4 @@ def write_report(rep: dict[str, Any], path: str | Path, as_html: bool = True) ->
 
 def default_report_path(version: str, as_html: bool = True) -> Path:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return Path.cwd() / f"kinetrex-super-report-{stamp}.{'html' if as_html else 'json'}"
+    return Path.cwd() / f"raptor-report-{stamp}.{'html' if as_html else 'json'}"

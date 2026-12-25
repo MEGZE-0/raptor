@@ -212,7 +212,7 @@ def test_learn_export_cli_and_empty_journal(tmp_path, home, monkeypatch, capsys)
     rc = cli.main(["learn", "export", "--out", str(tmp_path / "custom")])
     assert rc == 0
     txt = capsys.readouterr().out
-    assert "KINETREX · LEARN EXPORT" in txt and str(tmp_path / "custom") in txt
+    assert "RAPTOR · LEARN EXPORT" in txt and str(tmp_path / "custom") in txt
 
 
 # ---------------------------------------------------------------- config validation
@@ -355,7 +355,7 @@ def test_train_run_gate_accept_activates_and_converts(home, tmp_path, monkeypatc
     assert st["adapters"] == 1 and st["venv_ready"] is True and st["latest"]["activated"] is True
     assert st["active"][0]["family"] == "qwen25coder3b" and st["hints"] == []
     status_txt = ft.status_text(st)
-    assert "KINETREX · TRAIN" in status_txt and aid in status_txt and "ACTIVE" in status_txt
+    assert "RAPTOR · TRAIN" in status_txt and aid in status_txt and "ACTIVE" in status_txt
     run_txt = ft.run_text(res)
     assert "done" in run_txt and "PASSED" in run_txt and "active     YES" in run_txt
     # off / remove
@@ -469,7 +469,7 @@ def test_train_run_dry_run_missing_runtime_and_auto_export(home, tmp_path, monke
 def test_cli_train_flow(home, tmp_path, monkeypatch, capsys):
     rc = cli.main(["train", "status"])
     out = capsys.readouterr().out
-    assert rc == 0 and "KINETREX · TRAIN" in out and "not set up" in out
+    assert rc == 0 and "RAPTOR · TRAIN" in out and "not set up" in out
     rc = cli.main(["train", "explain", "--json"])
     ex = json.loads(capsys.readouterr().out)
     assert "ktx train" in ex["title"] and "train.venv" in ex["config_keys"]
@@ -642,7 +642,7 @@ def test_report_and_dashboard_expose_training(home):
     assert tr["active"][0]["adapter"] == aid and tr["latest"]["id"] == aid and tr["latest"]["gain"] == 42.5
     html_doc = report.render_html(rep)
     assert "Fine-tuning adapters" in html_doc and "ktx train off" in html_doc and aid in html_doc
-    assert "Generated offline by ktx" in html_doc
+    assert "Generated offline by RAPTOR (ktx)" in html_doc
 
     Handler = dashboard.Handler
 

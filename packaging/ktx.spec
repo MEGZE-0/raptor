@@ -1,9 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for KineT-rex Super (ktx) - Windows and Linux single-file builds.
+"""PyInstaller spec for RAPTOR (ktx) - Windows and Linux single-file builds.
 
 Build from the repo root:
     python -m PyInstaller --noconfirm --clean packaging/ktx.spec
 Outputs: dist/ktx.exe (Windows), dist/ktx (Linux/macOS).
+
+The Windows executable icon is branding/raptor-icon.ico, generated from the
+pixel-skull grids in ktx/brand.py by branding/build_brand.py (Pillow).
 """
 import glob
 import os
@@ -12,6 +15,8 @@ from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = os.path.dirname(SPECPATH)
 TOOLS = os.path.join(ROOT, "tools", "kinetrex")
+ICON = os.path.join(ROOT, "branding", "raptor-icon.ico")
+ICON = ICON if os.path.isfile(ICON) else None
 
 hidden = collect_submodules("ktx")
 # upstream KineT-rex TUI modules are loaded dynamically by `ktx chat`
@@ -51,6 +56,7 @@ exe = EXE(
     a.datas,
     [],
     name="ktx",
+    icon=ICON,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -1146,13 +1146,13 @@ def _active_ids(active: Any) -> set[str]:
 
 def export_text(res: dict[str, Any]) -> str:
     if not res.get("ok"):
-        lines = ["KINETREX · LEARN EXPORT — nothing exported", "  " + str(res.get("error") or "no tasks")]
+        lines = ["RAPTOR · LEARN EXPORT — nothing exported", "  " + str(res.get("error") or "no tasks")]
         if res.get("source_tasks") is not None:
             lines.append(f"  tasks in journal: {res.get('source_tasks')} · skipped: {res.get('skipped') or {}}")
         lines.append("  Tip: run a few prompts with `ktx run` first; the journal is ~/.kinetrex-super/learn/tasks.jsonl")
         return "\n".join(lines)
     c = res.get("counts") or {}
-    lines = ["KINETREX · LEARN EXPORT — SFT/DPO dataset",
+    lines = ["RAPTOR · LEARN EXPORT — SFT/DPO dataset",
              f"  dir        {res.get('dir')}",
              f"  journal    {res.get('source_tasks', 0)} tasks · format {'+'.join(res.get('formats') or [])} · "
              f"min score {res.get('min_score')} · val fraction {res.get('val_fraction')}"]
@@ -1170,7 +1170,7 @@ def export_text(res: dict[str, Any]) -> str:
 
 def status_text(st: dict[str, Any]) -> str:
     tc = st.get("config") or {}
-    lines = ["KINETREX · TRAIN — LoRA fine-tuning adapters",
+    lines = ["RAPTOR · TRAIN — LoRA fine-tuning adapters",
              f"  adapters   {st.get('adapters', 0)} · active {len(st.get('active') or [])} · backend {st.get('backend', 'peft')}"]
     if st.get("venv_ready"):
         lines.append(f"  runtime    ready · {st.get('python')}  (trainer script: {'written' if st.get('trainer_script_ready') else 'created on first run'})")
@@ -1232,7 +1232,7 @@ def run_text(res: dict[str, Any]) -> str:
     if res.get("kind") == "eval":
         return eval_text(res)
     if not res.get("ok"):
-        lines = ["KINETREX · TRAIN — run failed", "  " + str(res.get("error") or "unknown error")]
+        lines = ["RAPTOR · TRAIN — run failed", "  " + str(res.get("error") or "unknown error")]
         if res.get("stage"):
             lines.append(f"  stage      {res['stage']}")
         if res.get("hint"):
@@ -1245,7 +1245,7 @@ def run_text(res: dict[str, Any]) -> str:
         return "\n".join(lines)
     if res.get("dry_run"):
         a = res.get("args") or {}
-        lines = ["KINETREX · TRAIN — plan (dry run, nothing executed)",
+        lines = ["RAPTOR · TRAIN — plan (dry run, nothing executed)",
                  f"  adapter    {res.get('adapter')} → {res.get('adapter_dir')}",
                  f"  model      {res.get('model')}  (family {res.get('family')})",
                  f"  dataset    {res.get('dataset')}{'  [auto-exported]' if res.get('dataset_auto_exported') else ''}",
@@ -1260,7 +1260,7 @@ def run_text(res: dict[str, Any]) -> str:
         return "\n".join(lines)
     mt = res.get("metrics") or {}
     ev = res.get("eval") or {}
-    lines = ["KINETREX · TRAIN — done",
+    lines = ["RAPTOR · TRAIN — done",
              f"  adapter    {res.get('adapter')}  ({res.get('adapter_dir')})",
              f"  model      {res.get('model')}  (family {res.get('family')})",
              f"  dataset    {res.get('dataset')}{'  [auto-exported]' if res.get('dataset_auto_exported') else ''}",
@@ -1305,7 +1305,7 @@ def _wrap_cmd(cmd: list[Any], width: int = 150) -> list[str]:
 
 def setup_text(res: dict[str, Any]) -> str:
     if res.get("dry_run"):
-        lines = ["KINETREX · TRAIN SETUP — plan (dry run, nothing installed)",
+        lines = ["RAPTOR · TRAIN SETUP — plan (dry run, nothing installed)",
                  f"  python     {res.get('python')}" + (f"  (venv {res.get('venv')})" if res.get("venv") else "  (external, train.python)"),
                  "  steps:"]
         for i, cmd in enumerate(res.get("steps") or [], 1):
@@ -1313,14 +1313,14 @@ def setup_text(res: dict[str, Any]) -> str:
         lines.append("  note       installs ~5 GB (CUDA PyTorch + transformers/peft/bitsandbytes); the base ktx runtime stays pure-stdlib")
         return "\n".join(lines)
     if not res.get("ok"):
-        lines = ["KINETREX · TRAIN SETUP — failed", "  " + str(res.get("error") or "setup failed")]
+        lines = ["RAPTOR · TRAIN SETUP — failed", "  " + str(res.get("error") or "setup failed")]
         if res.get("log"):
             lines.append(f"  log        {res['log']}")
         if res.get("tail"):
             lines.append("  last output:")
             lines += ["    " + ln for ln in str(res["tail"]).strip().splitlines()[-10:]]
         return "\n".join(lines)
-    lines = ["KINETREX · TRAIN SETUP — ready",
+    lines = ["RAPTOR · TRAIN SETUP — ready",
              f"  python     {res.get('python')}" + (f"  (venv {res.get('venv')})" if res.get("venv") else "  (external, train.python)"),
              f"  packages   {', '.join(res.get('packages') or [])}",
              f"  log        {res.get('log')}",
@@ -1356,10 +1356,10 @@ def use_text(res: dict[str, Any]) -> str:
 
 def eval_text(res: dict[str, Any]) -> str:
     if not res.get("ok"):
-        return "KINETREX · TRAIN EVAL — failed\n  " + str(res.get("error") or "eval failed")
+        return "RAPTOR · TRAIN EVAL — failed\n  " + str(res.get("error") or "eval failed")
     ev = res.get("eval") or {}
     gate = "PASSED" if ev.get("passed") else "FAILED" if ev.get("passed") is False else "PENDING (no usable examples)"
-    lines = ["KINETREX · TRAIN EVAL — rescored with the current ktx learn scorer",
+    lines = ["RAPTOR · TRAIN EVAL — rescored with the current ktx learn scorer",
              f"  adapter    {res.get('adapter')}",
              f"  eval       base {_f(ev.get('base_mean'))} → adapter {_f(ev.get('adapter_mean'))} "
              f"(Δ {_fd(ev.get('delta'))}, min_gain +{_f(ev.get('min_gain'))}) · {ev.get('examples')} prompts · {gate}",

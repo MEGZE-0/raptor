@@ -1,9 +1,11 @@
-"""Web dashboard + local JSON API for KineT-rex Super (`ktx dashboard`).
+"""Web dashboard + local JSON API for RAPTOR (`ktx dashboard`).
 
 Serves on 127.0.0.1 (default port 8095):
   /            -> MODEL-ATLAS.html when found (the offline catalogue), else /console
   /atlas       -> MODEL-ATLAS.html
   /console     -> built-in live control panel (hardware, RAM, models, doctor, server)
+  /favicon.svg -> pixel-skull favicon (also /favicon.ico, /logo.svg)
+
   /api/status  -> hardware + RAM + server summary (JSON)
   /api/models  -> scanned models with placement plans (JSON)
   /api/doctor  -> doctor report (JSON)
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__
+from . import APP_NAME, __version__, brand
 from .config import Config, load_config
 from .util import read_json, write_json, home_dir, human_bytes, MIB
 
@@ -93,7 +95,7 @@ def api_status(cfg: Config) -> dict[str, Any]:
     st = ramtool.status()
     srv_st = srv.status()
     d = {
-        "app": "kinetrex-super", "version": __version__, "ts": time.time(),
+        "app": APP_NAME, "version": __version__, "ts": time.time(), "brand": brand.as_dict(),
         "hardware": {
             "os": f"{p.os_name} {p.os_version}", "host": p.hostname, "arch": p.arch,
             "cpu": p.cpu_name, "threads": p.cpu_threads, "avx2": p.cpu_avx2,
@@ -238,7 +240,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/console":
                 return self._send(200, CONSOLE_HTML.encode("utf-8"), "text/html; charset=utf-8")
             if path == "/api/health":
-                return self._json({"ok": True, "app": "kinetrex-super", "version": __version__})
+                return self._json({"ok": True, "app": APP_NAME, "version": __version__,
+                                   "name": brand.NAME, "tagline": brand.TAGLINE})
+            if path == "/api/brand":
+                return self._json(brand.as_dict())
             if path == "/api/status":
                 return self._json(api_status(cfg))
             if path == "/api/models":
@@ -271,8 +276,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/train":
                 from . import finetune
                 return self._json(finetune.status_dict(cfg))
-            if path in ("/favicon.ico",):
-                return self._send(204, b"")
+            if path in ("/favicon.ico", "/favicon.svg"):
+                return self._send(200, brand.favicon_svg().encode("utf-8"), "image/svg+xml")
+            if path == "/logo.svg":
+                return self._send(200, brand.icon_svg(256).encode("utf-8"), "image/svg+xml")
             # static passthrough for same-folder assets requested by the atlas (none expected)
             return self._json({"error": "not found", "path": path}, 404)
         except (ConnectionError, BrokenPipeError):
@@ -371,11 +378,11 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
     host = host or "127.0.0.1"
     srv = make_server(port, host, cfg)
     atlas = srv.atlas_path  # type: ignore[attr-defined]
-    print(f"KineT-rex Super dashboard on http://{host}:{port}")
-    print(f"  atlas:   {atlas or '(not found — serving built-in console at /console)'}")
-    print(f"  console: http://{host}:{port}/console")
-    print("  API:     /api/status /api/models /api/doctor /api/ram /api/server /api/learn /api/train")
-    print("Press Ctrl+C to stop.")
+    print(f"RAPTOR {__version__} dashboard on http://{host}:{port}", flush=True)
+    print(f"  atlas:   {atlas or '(not found — serving built-in console at /console)'}", flush=True)
+    print(f"  console: http://{host}:{port}/console", flush=True)
+    print("  API:     /api/status /api/models /api/doctor /api/ram /api/server /api/learn /api/train /api/brand", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     try:
         srv.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
@@ -388,9 +395,10 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
 
 CONSOLE_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KTX Console — KineT-rex Super</title>
+<title>RAPTOR Console — local AI cockpit</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
-:root{--bg:#0d1014;--panel:#141a21;--line:#24303c;--ink:#e8edf2;--dim:#8ba0b3;--amber:#ffb454;--green:#7ddc9a;--red:#ff7b72;--blue:#73b7ff;--mono:ui-monospace,'Cascadia Code',Consolas,monospace}
+:root{--bg:#0b0d10;--panel:#12161c;--panel2:#171c23;--line:#26303a;--ink:#f2efe9;--dim:#8e9baa;--amber:#ffa13a;--amber-hi:#ffc15e;--ember:#ff6e1f;--green:#6fe3a1;--red:#ff6b5e;--blue:#6fb4ff;--mono:ui-monospace,'Cascadia Code',Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
 header{display:flex;gap:14px;align-items:center;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0d1014ee;backdrop-filter:blur(8px);z-index:5}
 header h1{font-size:16px;margin:0;letter-spacing:.06em}header h1 b{color:var(--amber)}
@@ -413,7 +421,7 @@ input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);bo
 .finding{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #1a232c;font-size:12.5px}.finding .tag{font-weight:700;min-width:56px}.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
 .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}.dot.off{background:#4a5a6a}
 </style></head><body>
-<header><h1>KINET<b>REX</b>·SUPER <span class="sub" id="ver"></span></h1>
+<header><img src="/favicon.svg" alt="RAPTOR" width="34" height="34" style="image-rendering:pixelated;border-radius:8px"><h1><b style="color:var(--amber)">RAPTOR</b> <span class="sub" id="ver"></span></h1><span class="sub">Local inference, evolved.</span>
 <div class="row" style="margin-left:12px"><span class="dot off" id="srvdot"></span><span class="sub" id="srvlabel">server: checking…</span></div>
 <nav><a href="/atlas" id="atlLink">Atlas ↗</a><a href="/console">Console</a><button onclick="loadAll()">Refresh</button></nav></header>
 <main>

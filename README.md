@@ -1,6 +1,6 @@
 # KineT-rex (Public Open-Core Layer)
 
-> **Fork note — KineT-rex Super (`ktx`) 2.3.0.** This repository is a fork of the public open layer. See [KTX_README.md](./KTX_README.md) for the cross-platform `ktx` launcher, fit planner (with measured benchmarks and disk probes), RAM/disk toolkit, doctor, model catalog (`ktx pull`), one-shot prompts with a self-learning harness (`ktx learn`), optional LoRA fine-tuning (`ktx train`, separate trainer venv, eval gate), server manager, chat wiring, report generator and web dashboard that sit alongside the unmodified `tools/kinetrex/` modules described below.
+> **Fork note — RAPTOR (`ktx`) 2.4.0, formerly KineT-rex Super.** This repository is a fork of the public open layer, rebranded as **RAPTOR — Local inference, evolved.** with an original 8-bit pixel flaming-skull mascot. See [KTX_README.md](./KTX_README.md) for the cross-platform `ktx` launcher, fit planner (with measured benchmarks and disk probes), RAM/disk toolkit, doctor, model catalog (`ktx pull`), one-shot prompts with a self-learning harness (`ktx learn`), optional LoRA fine-tuning (`ktx train`, separate trainer venv, eval gate), server manager, chat wiring, report generator and web dashboard that sit alongside the unmodified `tools/kinetrex/` modules described below.
 
 **Run 26B–280B Mixture-of-Experts models locally on ordinary Windows laptops (4 GB GPU or CPU-only).**
 

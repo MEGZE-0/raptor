@@ -1,5 +1,5 @@
 [Unit]
-Description=KineT-rex Super dashboard (ktx dashboard + MODEL-ATLAS API bridge)
+Description=RAPTOR dashboard (ktx dashboard + MODEL-ATLAS API bridge)
 Documentation=file:/usr/share/doc/ktx/
 After=network-online.target
 Wants=network-online.target

@@ -1,6 +1,27 @@
 # Changelog
 
-All notable changes to the KineT-rex Super (`ktx`) layer are listed here. Upstream KineT-rex changes come from [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+All notable changes to the RAPTOR (`ktx`) layer are listed here (the project was
+named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
+[Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+
+## 2.4.0 — 2026-12-25
+
+Pure branding release: the `ktx` layer is now **RAPTOR — Local inference, evolved.**, with an original 8-bit pixel flaming-skull mascot. The CLI command (`ktx`), package name (`kinetrex-super`), paths (`~/.kinetrex-super`, `KTX_HOME`), config keys and upstream `tools/kinetrex/` modules are unchanged, so existing installs keep working.
+
+### Added
+
+- **`ktx/brand.py`** — stdlib-only brand module: name/tagline/descriptor constants, UI palette `COLORS`, pixel legend `PIXEL`, and two original hand-drawn sprites on character grids — `SKULL_ROWS` (24×28 big flaming skull: flame tongues and embers, bone cranium, glowing `Y` sockets, fanged jaw) and `SKULL_MINI_ROWS` (12×15 mini for favicons). Renderers turn grids into crisp-edge SVG (`skull_svg`, `mini_svg`, `icon_svg`, `favicon_svg`, `favicon_uri`, `lockup_svg`), merging horizontal runs into `<rect>`s; `ascii_mark()` gives a plain-ASCII preview; `css_vars()` and `as_dict()` expose the palette/facts.
+- **Branding assets** (`branding/`): rewritten `branding/build_brand.py` rasterises the same grids with Pillow (build-time only, integer scales, `Image.NEAREST`-style stamping — no supersampling) to `raptor-icon.ico` (16/24/32/48/64/128/256, used by `packaging/ktx.spec`), `raptor-icon.png` (512), `raptor-mark.png` (256), `raptor-mark-transparent.png` (512), `raptor-lockup.png`, `raptor-banner.png`, `raptor-social.png` and matching SVGs (`favicon.svg`, `raptor-mark.svg`, `raptor-mark-transparent.svg`, `raptor-mini.svg`, `raptor-logo.svg`). `branding/README.md` documents the grids, palette and regeneration.
+- **Dashboard**: `/favicon.ico` and `/favicon.svg` now serve the mini pixel-skull tile (was 204), `/logo.svg` serves the big tile, `GET /api/brand` returns `brand.as_dict()`, `/api/health` and `/api/status` report `app: "raptor"` plus the brand summary; `/console` uses the skull favicon in its header, the RAPTOR wordmark and tagline, and the new palette.
+- **Windows executable icon**: `packaging/ktx.spec` passes `branding/raptor-icon.ico` to PyInstaller when present.
+- **Tests**: brand grids/SVG/favicon/lockup/ASCII/palette checks and a dashboard+report brand test (`/api/health`, `/api/brand`, `/favicon.svg`, `/logo.svg`, `/console`, `/api/status`, report HTML `brand` block and SVG favicon data URI).
+
+### Changed
+
+- **Identity**: `ktx/__init__.py` `APP_NAME = "raptor"` (version 2.4.0); `ktx home` banner is `RAPTOR  v2.4.0` with the tagline; `ktx --version` prints `ktx 2.4.0 (RAPTOR local AI cockpit)`; `ktx version` prints `raptor 2.4.0 (ktx)`; parser description and `ktx doctor` header updated.
+- **Reports** (`ktx/report.py`): the self-contained HTML is now `RAPTOR — MACHINE REPORT` with the inline pixel-skull tile, `Local inference, evolved.` tagline, new palette, SVG favicon, JSON `brand` block and `app: "raptor"`; default filename is `raptor-report-<stamp>.html` / `.json`.
+- **Text headers**: `ktx learn`, `ktx learn export` and `ktx train …` render `RAPTOR · LEARN` / `RAPTOR · TRAIN …` instead of `KINETREX · …`; `ktx doctor` detects both new `raptor` and legacy `kinetrex-super` dashboards; `ktx pull` user agent is `raptor-ktx`.
+- **Docs & packaging**: `README.md` fork note, `KTX_README.md` (title, hero banner, intro, comparison table, sample `ktx home` output, report filenames, brand section), `docs/BUILD.md` (brand-asset section), `branding/README.md`, man page (`ktx 2.4.0 (RAPTOR)`), packaging descriptions/vendor/versions (`PKGBUILD`, `.SRCINFO`, `kinetrex-super.spec`, systemd unit description, `mkpkg.py`), completions comments, `pyproject.toml` (version/description/authors), `build.ps1`/`build.sh`/`install.ps1`/`install.sh`/`ktx_entry.py` comments. Version bumped to **2.4.0** across code, packaging, docs and tests. The Apache-2.0 attribution to KineT-rex/Blaze-Workshop is unchanged (`LICENSE`, `packaging/LICENSE-BINARY.txt`, `packaging/THIRD_PARTY_NOTICES.md`, `tools/kinetrex/`).
 
 ## 2.3.0 — 2026-12-25
 

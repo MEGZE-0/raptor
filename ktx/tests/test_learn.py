@@ -649,7 +649,7 @@ def test_learn_cli_actions(home, capsys):
 
     # status/explain plain text
     rc, sttxt = j("learn")
-    assert rc == 0 and "KINETREX · LEARN" in sttxt and "switches" in sttxt and "randomless" not in sttxt
+    assert rc == 0 and "RAPTOR · LEARN" in sttxt and "switches" in sttxt and "randomless" not in sttxt
     rc, _ = j("learn", "disable", "--json")
     assert rc == 0 and ktx_config.load_config().data["learn"]["enabled"] is False
     rc, out = j("learn", "status", "--json")

@@ -1,4 +1,4 @@
-"""Configuration for KineT-rex Super (ktx): ~/.kinetrex-super/config.json.
+"""Configuration for RAPTOR (ktx): ~/.kinetrex-super/config.json.
 
 Cross-platform, stdlib only. Unknown keys are preserved; invalid values fall back
 to defaults with a warning recorded in `Config.warnings`.

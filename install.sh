@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install KineT-rex Super (ktx) for the current user on Linux/macOS.
+# Install RAPTOR (ktx) for the current user on Linux/macOS.
 # Builds dist/ktx with build.sh when missing, then copies it to ~/.local/bin/ktx.
 # Usage: ./install.sh [--force] [--skip-tests] [--bin DIR]
 set -euo pipefail

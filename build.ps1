@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Build KineT-rex Super (ktx) for Windows -> dist\ktx.exe
+  Build RAPTOR (ktx) for Windows -> dist\ktx.exe
 
 .DESCRIPTION
   Creates/reuses .venv, installs test + build dependencies, runs the unit tests,

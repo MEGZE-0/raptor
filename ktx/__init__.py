@@ -1,10 +1,12 @@
-"""KineT-rex Super (ktx) - an enhanced, fully open launcher and tooling layer for the
-Apache-2.0 KineT-rex terminal UI modules.
+"""RAPTOR (``ktx``) - the local AI cockpit and tooling layer for llama.cpp.
 
-Original KineT-rex UI modules live in tools/kinetrex/ (Apache-2.0, Blaze-Workshop).
-This package adds the cross-platform launcher, hardware probe, planner, doctor, RAM
-tools, local API server wrapper, web dashboard, downloader and build tooling.
+RAPTOR is the product identity of this fork (formerly KineT-rex Super). It is
+built around the unmodified Apache-2.0 KineT-rex terminal UI modules in
+``tools/kinetrex/`` (Blaze-Workshop, see LICENSE and packaging notices). This
+package adds the cross-platform launcher, hardware probe, planner, doctor, RAM
+tools, local API server wrapper, web dashboard, downloader, self-learning
+harness, optional LoRA fine-tuning layer and build tooling.
 """
 
-__version__ = "2.3.0"
-APP_NAME = "kinetrex-super"
+__version__ = "2.4.0"
+APP_NAME = "raptor"

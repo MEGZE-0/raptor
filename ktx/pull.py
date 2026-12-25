@@ -28,7 +28,7 @@ from .util import MIB, GIB, models_dir
 
 CHUNK = 1 << 20
 MANIFEST_NAME = "ktx-pull.json"
-USER_AGENT = "kinetrex-super-ktx"
+USER_AGENT = "raptor-ktx"
 
 # Curated, permissively licensed GGUF presets for local use. Sizes are the
 # approximate Q4 download footprint (the tree API reports exact sizes).

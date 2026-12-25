@@ -1,6 +1,19 @@
-# Building KineT-rex Super (`ktx`)
+# Building RAPTOR (`ktx`)
 
 `ktx` is pure Python 3.10+ with no required third-party runtime packages. Optional extras (`psutil`, `pillow`) improve hardware probing and enable some upstream chat TUI features; the single-file builds bundle them.
+
+## Brand assets and the app icon
+
+RAPTOR's mascot is an original 8-bit pixel flaming skull drawn on character grids in `ktx/brand.py` (`SKULL_ROWS` 24×28, `SKULL_MINI_ROWS` 12×15, palette `PIXEL`). The runtime renders it as inline SVG (crisp edges, run-merged rects) with the standard library only, so the dashboard, report favicon and `/favicon.svg` need no asset files.
+
+The Windows executable icon and the static art in `branding/` are generated from the same grids with Pillow (build-time only):
+
+```bash
+.venv/Scripts/python.exe -X utf8 branding/build_brand.py
+# or: python3 branding/build_brand.py
+```
+
+Outputs: `branding/raptor-icon.ico` (multi-size: 16, 24, 32, 48, 64, 128, 256 — passed to PyInstaller by `packaging/ktx.spec`), `raptor-icon.png`, `raptor-mark.png`, `raptor-mark-transparent.png`, `raptor-lockup.png`, `raptor-banner.png`, `raptor-social.png` and the matching SVGs (`favicon.svg`, `raptor-mark.svg`, `raptor-mark-transparent.svg`, `raptor-mini.svg`, `raptor-logo.svg`). Re-run it after changing `ktx/brand.py`; see [branding/README.md](../branding/README.md).
 
 ## Prerequisites
 
@@ -65,8 +78,8 @@ Environment overrides for `build-packages.sh`: `KTX_VERSION` (default read from 
 `mkpkg.py` can also be called directly:
 
 ```bash
-python3 packaging/linux/mkpkg.py all --version 2.3.0 --binary dist/ktx --out dist/packages
-python3 packaging/linux/mkpkg.py deb --version 2.3.0 --binary dist/ktx   # or arch | tarball
+python3 packaging/linux/mkpkg.py all --version 2.4.0 --binary dist/ktx --out dist/packages
+python3 packaging/linux/mkpkg.py deb --version 2.4.0 --binary dist/ktx   # or arch | tarball
 ```
 
 Reproducibility: pass `--epoch N` (or `SOURCE_DATE_EPOCH=N`) to pin tar mtimes and the gzip header timestamp.
@@ -86,7 +99,7 @@ Arch users can also build from source with the binary-release `PKGBUILD` (and `.
 RPM can be built directly:
 
 ```bash
-rpmbuild -bb --define "ktx_version 2.3.0" --define "ktx_binary /abs/path/dist/ktx" \
+rpmbuild -bb --define "ktx_version 2.4.0" --define "ktx_binary /abs/path/dist/ktx" \
   --define "ktx_root /abs/path/kinetrex-super" packaging/linux/kinetrex-super.spec
 ```
 
@@ -210,9 +223,9 @@ Real fine-tuning is opt-in and not run by the smoke checklist: `ktx train setup`
 On Linux, also check the packages built by `packaging/linux/build-packages.sh`:
 
 ```bash
-sudo apt install ./dist/packages/ktx_2.3.0-1_amd64.deb    # Debian/Ubuntu
-sudo pacman -U dist/packages/ktx-2.3.0-1-x86_64.pkg.tar.zst   # Arch
-sudo dnf install ./dist/packages/ktx-2.3.0-1.x86_64.rpm        # Fedora/RHEL
+sudo apt install ./dist/packages/ktx_2.4.0-1_amd64.deb    # Debian/Ubuntu
+sudo pacman -U dist/packages/ktx-2.4.0-1-x86_64.pkg.tar.zst   # Arch
+sudo dnf install ./dist/packages/ktx-2.4.0-1.x86_64.rpm        # Fedora/RHEL
 ktx version && man ktx
 systemctl --user enable --now kinetrex-super.service && systemctl --user status kinetrex-super.service
 ```

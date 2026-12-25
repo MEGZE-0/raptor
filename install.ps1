@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Install KineT-rex Super (ktx) for the current user on Windows.
+  Install RAPTOR (ktx) for the current user on Windows.
 
 .DESCRIPTION
   Builds dist\ktx.exe with build.ps1 when it is missing, then copies it to

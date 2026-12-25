@@ -11,7 +11,7 @@ The packages install the standalone Linux binary built by PyInstaller
 (default: dist/ktx) plus the man page, shell completions, systemd user unit and
 license files. This script never needs root: call it from the repo root, e.g.
 
-    python3 packaging/linux/mkpkg.py all --version 2.3.0 --binary dist/ktx
+    python3 packaging/linux/mkpkg.py all --version 2.4.0 --binary dist/ktx
 
 RPM is built by packaging/linux/build-packages.sh with rpmbuild when available.
 """
@@ -30,14 +30,14 @@ import tarfile
 import time
 from pathlib import Path
 
-SUMMARY = "KineT-rex Super (ktx) - local LLM cockpit for llama.cpp"
+SUMMARY = "RAPTOR (ktx) - local AI cockpit for llama.cpp"
 DESCRIPTION = (
-    "Cross-platform launcher and tooling layer for llama.cpp: fit planner with "
-    "measured benchmarks, RAM tools, doctor, managed llama-server, terminal chat "
-    "(KineT-rex TUI), web dashboard with a local JSON API, and a model catalog "
-    "with resumable, SHA-256 verified downloads."
+    "RAPTOR is a cross-platform local AI cockpit and tooling layer for llama.cpp: "
+    "fit planner with measured benchmarks, RAM tools, doctor, managed llama-server, "
+    "terminal chat (KineT-rex TUI), web dashboard with a local JSON API, and a "
+    "model catalog with resumable, SHA-256 verified downloads."
 )
-VENDOR = "KineT-rex Super contributors"
+VENDOR = "RAPTOR (ktx) contributors"
 
 
 def _epoch() -> int:
@@ -153,10 +153,10 @@ def build_deb(out_dir: Path, version: str, root: Path, binary: Path, arch: str =
         f"Installed-Size: {installed_kib}\n"
         f"Maintainer: {VENDOR} <ktx@localhost>\n"
         f"Description: {SUMMARY}\n"
-        f" Cross-platform launcher and tooling layer for llama.cpp: fit planner with\n"
-        f" measured benchmarks, RAM tools, doctor, managed llama-server, terminal chat\n"
-        f" (KineT-rex TUI), web dashboard with a local JSON API, and a model catalog\n"
-        f" with resumable, SHA-256 verified downloads.\n"
+        f" RAPTOR is a cross-platform local AI cockpit and tooling layer for llama.cpp:\n"
+        f" fit planner with measured benchmarks, RAM tools, doctor, managed\n"
+        f" llama-server, terminal chat (KineT-rex TUI), web dashboard with a local\n"
+        f" JSON API, and a model catalog with resumable, SHA-256 verified downloads.\n"
     ).encode("utf-8")
     ctrl_entries: list[tuple[str, bytes | None, int]] = [
         ("./", None, 0o755),
@@ -223,8 +223,8 @@ def build_arch(out_dir: Path, version: str, root: Path, binary: Path, arch: str 
 
 # ---------------------------------------------------------------- portable tarball
 
-_TARBALL_README = """KineT-rex Super (ktx) {version} - portable Linux x64 build
-=========================================================
+_TARBALL_README = """RAPTOR (ktx) {version} - portable Linux x64 build
+================================================
 
 This folder contains the standalone single-file binary `ktx` (Python bundled
 by PyInstaller; no system Python needed).

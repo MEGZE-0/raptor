@@ -1,14 +1,16 @@
-# KineT-rex Super (`ktx`) 2.3.0
+# RAPTOR (`ktx`) 2.4.0
 
-A cross-platform (Windows + Linux) launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog, self-learning harness, optional LoRA fine-tuning layer and local web dashboard for llama.cpp models — built as a fork of the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
+![RAPTOR — Local inference, evolved.](branding/raptor-banner.png)
+
+**Local inference, evolved.** RAPTOR is a cross-platform (Windows + Linux) local AI cockpit: launcher, fit planner, RAM toolkit, doctor, model server manager, model catalog, self-learning harness, optional LoRA fine-tuning layer and local web dashboard for llama.cpp models — with an original 8-bit pixel flaming-skull mascot. It is the branding layer of this fork (formerly **KineT-rex Super**; the `ktx` command, package paths and `~/.kinetrex-super` stay the same) built on the open layer of [KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
 The upstream Apache-2.0 terminal modules (`tools/kinetrex/kt_*.py`: chat TUI, markdown/code renderer, RAM cleaner, search, console input) are kept intact and reused. Everything new lives in the `ktx/` package, which is pure Python (standard library only at runtime; `psutil` and `pillow` are optional extras and are bundled in the single-file builds). Fine-tuning dependencies (PyTorch, transformers, PEFT, bitsandbytes) live only in an optional separate trainer virtualenv created by `ktx train setup` — never in the base runtime or the single-file binary.
 
-> **What this is — and is not.** KineT-rex Super does not ship an inference engine. It discovers and drives `llama-server` / `llama.cpp` binaries you already have (CUDA, Vulkan, Metal, HIP, SYCL or CPU) and gives them a better cockpit: model scanning, VRAM/RAM placement planning, real measured benchmarking, lifecycle management, diagnostics, memory and disk tools, model downloads and a dashboard. Upstream KineT-rex's proprietary native runtime is closed-source and is not part of this repository; if it is the only engine installed it is used as a last-resort fallback.
+> **What this is — and is not.** RAPTOR does not ship an inference engine. It discovers and drives `llama-server` / `llama.cpp` binaries you already have (CUDA, Vulkan, Metal, HIP, SYCL or CPU) and gives them a better cockpit: model scanning, VRAM/RAM placement planning, real measured benchmarking, lifecycle management, diagnostics, memory and disk tools, model downloads and a dashboard. Upstream KineT-rex's proprietary native runtime is closed-source and is not part of this repository; if it is the only engine installed it is used as a last-resort fallback.
 
-## Why switch from KineT-rex to KineT-rex Super
+## Why switch from KineT-rex to RAPTOR
 
-| | KineT-rex (upstream open layer) | KineT-rex Super (`ktx`) |
+| | KineT-rex (upstream open layer) | RAPTOR (`ktx`) |
 |---|---|---|
 | Platforms | Windows-focused (native runtime Windows-only) | Windows + Linux (+ macOS best-effort); single-file builds and Linux packages in CI |
 | Engine management | bundled/closed runtime | discovers `KTX_ENGINE_DIR`, `<workspace>/engines/*`, `<repo>/engines`, `PATH`, then installs; reports versions and devices (engines ship `llama-server` and optionally `llama-bench` in the same folder) |
@@ -64,10 +66,10 @@ On a Linux build host with `dist/ktx` already built:
 ```bash
 bash packaging/linux/build-packages.sh
 # -> dist/packages/
-#    ktx_2.3.0-1_amd64.deb
-#    ktx-2.3.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
-#    ktx-2.3.0-1.x86_64.rpm             (when rpmbuild is installed)
-#    ktx-2.3.0-linux-x64.tar.gz         (portable)
+#    ktx_2.4.0-1_amd64.deb
+#    ktx-2.4.0-1-x86_64.pkg.tar.zst     (Arch; .pkg.tar.xz if zstd is missing)
+#    ktx-2.4.0-1.x86_64.rpm             (when rpmbuild is installed)
+#    ktx-2.4.0-linux-x64.tar.gz         (portable)
 ```
 
 - `packaging/linux/mkpkg.py` builds the deb and Arch package with the Python standard library alone (pure-Python `ar` writer, control/data tarballs, `.PKGINFO`); it needs no `dpkg-deb`, `makepkg` or root.
@@ -104,7 +106,8 @@ Convenience installers that copy the built binary into your user profile:
 
 ```text
 $ ktx home
-  KINET-REX · SUPER  v2.3.0
+  RAPTOR  v2.4.0
+  Local inference, evolved. — self-learning local LLM cockpit with RAM tools & doctor
   Machine Windows 10 · AMD Ryzen 5 5600X 6-Core Processor (12 threads) · 15.9 GB RAM (7.2 GB free)
   GPU     NVIDIA GeForce RTX 3060 · 12.0 GB VRAM (10.8 GB free)
   Disk    USB-SSD · 51.2 GB free · J:\ai model from windwos\local-models
@@ -168,7 +171,7 @@ ktx stop
 | `ktx dedupe [--apply\|--hardlink] [--deep] [--json]` | Find byte-identical model files (size + sampled fingerprint first/middle/last MiB; full SHA-256 with `--deep`) and, with `--apply`, replace duplicates with hardlinks to the kept copy (same volume only; never deletes the last copy). Default is a dry run |
 | `ktx gc [--apply] [--days N] [--json]` | Find stale `*.part` downloads, `*.ktxlink.tmp` leftovers, `logs/*.log` older than `--days` (default 7) and home `*.tmp` files; deletes them only with `--apply` |
 | `ktx space [--no-dupes] [--json]` | Per-root model footprint (files, models, used/free space, which root is the pull target) and duplicate reclaim potential |
-| `ktx report [--out PATH] [--json] [--no-doctor] [--full] [--ctx N] [--kv ...] [--open]` | Write a self-contained HTML report (default `./kinetrex-super-report-<timestamp>.html`) with hardware, settings, model plans, stored benchmarks, disk probe and doctor findings. `--json` (or an `.json` output suffix) writes JSON and prints nothing but the path; `--open` opens the HTML in a browser |
+| `ktx report [--out PATH] [--json] [--no-doctor] [--full] [--ctx N] [--kv ...] [--open]` | Write a self-contained HTML report (default `./raptor-report-<timestamp>.html`) with hardware, settings, model plans, stored benchmarks, disk probe and doctor findings. `--json` (or an `.json` output suffix) writes JSON and prints nothing but the path; `--open` opens the HTML in a browser |
 | `ktx dashboard [--port P] [--host H]` (aliases `web`, `dash`) | Local web console + JSON API, serving `MODEL-ATLAS.html` at `/` |
 | `ktx engines [--json]` | List discovered llama.cpp engine folders, version, binaries |
 | `ktx bench [model] [--ctx N] [--kv ...] [--prompt-tokens N] [--gen-tokens N] [--repeat N] [--no-save] [--dry-run] [--json] [-- extra llama-bench flags]` | Run `llama-bench` (`-ngl <planned layers> -fa on -p N -n N -r R -o json`) and store the parsed result for the planner; `--no-save` leaves the planner untouched |
@@ -202,7 +205,7 @@ Each attempt is recorded in the server state (`recovery`), and failures carry `w
 
 ## Chat TUI options
 
-`ktx chat` loads the upstream `tools/kinetrex/kt_chat.py` and feeds it real KineT-rex Super data: the model list comes from the local catalog with tiers, sizes and planned speeds; the context menu shows, per KV type, the largest context that still fits; vision models get the projector loader. Passed-through options include:
+`ktx chat` loads the upstream `tools/kinetrex/kt_chat.py` and feeds it real RAPTOR data: the model list comes from the local catalog with tiers, sizes and planned speeds; the context menu shows, per KV type, the largest context that still fits; vision models get the projector loader. Passed-through options include:
 
 - `--plain` (plain scrollback output, no fullscreen even on a TTY), `--inline`, `--no-anim`, `--no-mouse`, `--deep`
 - `--session NAME` (named transcript folder), `--no-save` (no autosave), `--show-thinking` / `--hide-thinking`, `--offline` / `--no-search`
@@ -342,7 +345,7 @@ Honest limits: the test suite stubs the trainer subprocess — no real GPU train
 
 ## Report (`ktx report`)
 
-`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status, the self-learning summary (`learning`: version, skills, tasks, smart rate, baseline, gain, enabled, revert hint), the fine-tuning summary (`training`: adapters, active mappings, latest adapter with eval delta/pass, trainer runtime ready, revert hint) and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./kinetrex-super-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
+`build_report` collects the current profile (OS, CPU, RAM, swap, GPU, disk kind/free space), settings, every model with its plan (speed source, measured data, placement, flags), stored benchmarks, the last disk probe, server status, the self-learning summary (`learning`: version, skills, tasks, smart rate, baseline, gain, enabled, revert hint), the fine-tuning summary (`training`: adapters, active mappings, latest adapter with eval delta/pass, trainer runtime ready, revert hint) and doctor findings (quick by default; `--full` adds recommendation checks, `--no-doctor` skips them). `render_html` produces one self-contained HTML document: inline CSS only, no scripts, no external fonts/images, all dynamic text HTML-escaped. `--json` or `--out file.json` writes the raw JSON instead. Default output: `./raptor-report-<YYYYMMDD-HHMMSS>.html`; `--json` prints just the written path.
 
 ## How the planner decides
 
@@ -393,8 +396,11 @@ Binds to `127.0.0.1:8095` by default (`dashboard_port`). No third-party dependen
 |---|---|---|
 | `/` | GET | `MODEL-ATLAS.html` when found, otherwise the built-in console |
 | `/atlas` | GET | `MODEL-ATLAS.html` (404 with a hint if missing) |
-| `/console` | GET | Built-in live control panel (hardware, RAM, models table, doctor, server) |
-| `/api/health` | GET | `{ok, app, version}` |
+| `/console` | GET | Built-in live control panel (hardware, RAM, models table, doctor, server) with the RAPTOR pixel-skull header |
+| `/favicon.ico`, `/favicon.svg` | GET | Mini pixel-skull tile (SVG), also linked from `/console` and reports |
+| `/logo.svg` | GET | Big pixel-skull tile (SVG, 256-unit rounded tile with ember glow) |
+| `/api/health` | GET | `{ok, app: "raptor", version, name, tagline}` |
+| `/api/brand` | GET | Brand facts: name, tagline, descriptor, legacy name, upstream, mascot, palette |
 | `/api/status` | GET | Hardware, RAM breakdown, pool budget, top processes, server status, model count |
 | `/api/models?ctx=8192&kv=q8` | GET | Scanned models with planner fields, including `speed_source` (`estimate` or `measured`) and `measured` |
 | `/api/doctor?quick=1&disk=1` | GET | Doctor report (`quick` skips recommendation checks, `disk=1` measures the model disk) |
@@ -462,6 +468,18 @@ Environment: `KTX_ENGINE_DIR`, `KTX_MODELS_DIR`, `KTX_MODELS_EXTRA` (path-separa
 Model discovery order: `--models-dir` (API) → `KTX_MODELS_DIR` → `./local-models` walking up from cwd → `<home>/models`; plus `KTX_MODELS_EXTRA`, `model_roots` from config, and sibling workspace folders (`agentic-coding`, `coding`, `cybersecurity`, `general-and-summarization`, `image`, `video`, `sound`, `qwen4-bundle`) when present. Zero-byte files and `blobs`/`refs` cache folders are ignored; multi-shard files are grouped; safetensors folders are summarised as one entry. Scan results are cached under the ktx home.
 
 Engine discovery order: `engine_dir`/`KTX_ENGINE_DIR` → `<nearest>/engines/*` (walking up from cwd, repo, and the models folder) → `<repo>/engines`, `<repo>/bin` → `PATH` → user install locations (`%LOCALAPPDATA%\Programs\KineT-rex`, `~/.kinetrex`, `~/.local/share/kinetrex`, `/opt/kinetrex`). The first engine with `llama-server` wins; `ktx bench` and `ktx qualify` look for `llama-bench` inside that same engine folder (point `engine_dir` at an engine that ships both).
+
+## Brand and mascot
+
+RAPTOR's mascot is an original 8-bit pixel flaming skull (Ghost Rider-style fire crown, glowing amber eye sockets, fanged jaw) drawn on character grids in `ktx/brand.py`:
+
+- **Big sprite** `SKULL_ROWS` (24×28) — dashboard/report logo tile, identity icon and banner.
+- **Mini sprite** `SKULL_MINI_ROWS` (12×15) — favicon (`/favicon.svg`, `<link rel="icon">` data URI in reports).
+- **Palette** `PIXEL` (`Y` glow, `A` amber, `O` ember, `R` red tips, `B` bone, `S`/`T` bone shadows, `K` sockets) and UI palette `COLORS` (also exposed as `css_vars()` / `/api/brand`).
+
+The runtime renders the sprites as crisp-edge SVG (`shape-rendering="crispEdges"`, horizontal runs merged into `<rect>`s) using only the standard library, so the console, reports and favicons share one source of truth and need no asset files. Static art for docs and the Windows executable icon lives in [branding/](./branding/README.md) and is regenerated with Pillow at build time (`python branding/build_brand.py`); `branding/raptor-icon.ico` is embedded into `dist/ktx.exe` by `packaging/ktx.spec`. See [branding/README.md](./branding/README.md) for every output and the palette table.
+
+Identity facts: `brand.NAME = "RAPTOR"`, `brand.TAGLINE = "Local inference, evolved."`, `brand.APP = "raptor"` (health/status/report `app` field), `brand.LEGACY_NAME = "KineT-rex Super"`. The `ktx` command, Python package `kinetrex-super`, `~/.kinetrex-super` state folder and `KTX_HOME` keep their names; attribution to upstream KineT-rex (Apache-2.0, Blaze-Workshop) is unchanged.
 
 ## Upstream compatibility
 

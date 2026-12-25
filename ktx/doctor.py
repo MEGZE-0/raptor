@@ -358,11 +358,11 @@ def _check_models(cfg: Config) -> list[Finding]:
 
 
 def _is_ktx_dashboard(port: int) -> bool:
-    """True when a KineT-rex Super dashboard answers /api/health on this port."""
+    """True when a RAPTOR dashboard answers /api/health on this port."""
     try:
-        from . import server as srv
+        from . import APP_NAME, server as srv
         code, data = srv.http_json(f"http://127.0.0.1:{port}/api/health", timeout=0.8)
-        return code == 200 and isinstance(data, dict) and data.get("app") == "kinetrex-super"
+        return code == 200 and isinstance(data, dict) and data.get("app") in (APP_NAME, "kinetrex-super")
     except Exception:  # noqa: BLE001
         return False
 
@@ -524,7 +524,7 @@ def run_doctor(cfg: Config | None = None, quick: bool = False, disk: bool = Fals
 def render_report(rep: Report, verbose: bool = False, use_color: bool = True) -> str:
     c = rep.counts()
     lines: list[str] = []
-    head = f"KineT-rex Super {rep.version} — doctor"
+    head = f"RAPTOR {rep.version} — doctor"
     lines.append(paint(head, "bold", "amber"))
     if rep.profile:
         pr = rep.profile

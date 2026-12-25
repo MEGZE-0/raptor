@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kinetrex-super"
-version = "2.3.0"
-description = "KineT-rex Super (ktx): cross-platform local-LLM launcher, fit planner, RAM tools, doctor, self-learning harness, optional LoRA fine-tuning layer and web dashboard built on the Apache-2.0 KineT-rex TUI modules."
+version = "2.4.0"
+description = "RAPTOR (ktx): cross-platform local-LLM cockpit - launcher, fit planner, RAM tools, doctor, self-learning harness, optional LoRA fine-tuning layer and web dashboard built on the Apache-2.0 KineT-rex TUI modules."
 readme = "KTX_README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-authors = [{ name = "KineT-rex Super contributors" }]
+authors = [{ name = "RAPTOR (ktx) contributors" }]
 keywords = ["llama.cpp", "local-llm", "gguf", "gguf", "ram", "llm", "inference"]
 classifiers = [
     "Environment :: Console",
