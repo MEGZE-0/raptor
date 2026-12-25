@@ -1,17 +1,17 @@
-pkgbase = ktx
-	pkgdesc = RAPTOR (ktx) - local AI cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)
+pkgbase = raptor
+	pkgdesc = RAPTOR (raptor) - local AI cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)
 	pkgver = 2.4.0
 	pkgrel = 1
-	url = https://github.com/OWNER/kinetrex-super
+	url = https://github.com/OWNER/raptor
 	arch = x86_64
 	license = Apache-2.0
 	depends = glibc
 	depends = gcc-libs
-	provides = kinetrex-super
-	conflicts = kinetrex-super
+	provides = raptor
+	conflicts = raptor
 	options = !strip
 	options = !debug
-	source = ktx-2.4.0-linux-x64.tar.gz::https://github.com/OWNER/kinetrex-super/releases/download/v2.4.0/ktx-2.4.0-linux-x64.tar.gz
+	source = raptor-2.4.0-linux-x64.tar.gz::https://github.com/OWNER/raptor/releases/download/v2.4.0/raptor-2.4.0-linux-x64.tar.gz
 	sha256sums = SKIP
 
-pkgname = ktx
+pkgname = raptor

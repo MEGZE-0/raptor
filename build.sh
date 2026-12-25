@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build RAPTOR (ktx) for Linux (and macOS) -> dist/ktx
+# Build RAPTOR (raptor) for Linux (and macOS) -> dist/raptor
 # Usage: ./build.sh [--clean] [--skip-tests]
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -26,10 +26,10 @@ echo "==> installing dependencies"
 
 if [ "$SKIP_TESTS" = 0 ]; then
   echo "==> running unit tests"
-  "$VPY" -m pytest ktx/tests -q
+  "$VPY" -m pytest raptor/tests -q
 fi
 
-echo "==> building dist/ktx"
-"$VPY" -m PyInstaller --noconfirm --clean packaging/ktx.spec
-ls -lh dist/ktx
-echo "    smoke test:  ./dist/ktx version"
+echo "==> building dist/raptor"
+"$VPY" -m PyInstaller --noconfirm --clean packaging/raptor.spec
+ls -lh dist/raptor
+echo "    smoke test:  ./dist/raptor version"

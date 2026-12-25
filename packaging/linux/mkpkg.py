@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Build Linux packages for ktx with the Python standard library only.
+"""Build Linux packages for raptor with the Python standard library only.
 
 Targets:
   deb      Debian/Ubuntu .deb (ar + control/data tar.gz, no dpkg-deb needed)
   arch     Arch Linux .pkg.tar.zst (or .pkg.tar.xz when zstd is missing on the
            build host; pacman installs both)
-  tarball  portable ktx-<version>-linux-x64.tar.gz
+  tarball  portable raptor-<version>-linux-x64.tar.gz
 
 The packages install the standalone Linux binary built by PyInstaller
-(default: dist/ktx) plus the man page, shell completions, systemd user unit and
+(default: dist/raptor) plus the man page, shell completions, systemd user unit and
 license files. This script never needs root: call it from the repo root, e.g.
 
-    python3 packaging/linux/mkpkg.py all --version 2.4.0 --binary dist/ktx
+    python3 packaging/linux/mkpkg.py all --version 2.4.0 --binary dist/raptor
 
 RPM is built by packaging/linux/build-packages.sh with rpmbuild when available.
 """
@@ -30,14 +30,14 @@ import tarfile
 import time
 from pathlib import Path
 
-SUMMARY = "RAPTOR (ktx) - local AI cockpit for llama.cpp"
+SUMMARY = "RAPTOR (raptor) - local AI cockpit for llama.cpp"
 DESCRIPTION = (
     "RAPTOR is a cross-platform local AI cockpit and tooling layer for llama.cpp: "
     "fit planner with measured benchmarks, RAM tools, doctor, managed llama-server, "
     "terminal chat (KineT-rex TUI), web dashboard with a local JSON API, and a "
     "model catalog with resumable, SHA-256 verified downloads."
 )
-VENDOR = "RAPTOR (ktx) contributors"
+VENDOR = "RAPTOR (raptor) contributors"
 
 
 def _epoch() -> int:
@@ -54,28 +54,28 @@ def payload_files(root: Path, binary: Path) -> list[tuple[str, bytes, int]]:
     if not binary.is_file():
         raise SystemExit(f"binary not found: {binary} (build it with PyInstaller first)")
     items: list[tuple[str, bytes, int]] = [
-        ("usr/bin/ktx", binary.read_bytes(), 0o755),
+        ("usr/bin/raptor", binary.read_bytes(), 0o755),
     ]
-    man = root / "packaging" / "man" / "ktx.1"
+    man = root / "packaging" / "man" / "raptor.1"
     if not man.is_file():
         raise SystemExit(f"man page missing: {man}")
-    items.append(("usr/share/man/man1/ktx.1.gz", gzip.compress(man.read_bytes(), mtime=0), 0o644))
+    items.append(("usr/share/man/man1/raptor.1.gz", gzip.compress(man.read_bytes(), mtime=0), 0o644))
     comp = root / "packaging" / "completions"
     for src, dest in (
-        ("ktx.bash", "usr/share/bash-completion/completions/ktx"),
-        ("ktx.zsh", "usr/share/zsh/vendor-completions/_ktx"),
-        ("ktx.fish", "usr/share/fish/vendor_completions.d/ktx.fish"),
+        ("raptor.bash", "usr/share/bash-completion/completions/raptor"),
+        ("raptor.zsh", "usr/share/zsh/vendor-completions/_raptor"),
+        ("raptor.fish", "usr/share/fish/vendor_completions.d/raptor.fish"),
     ):
         p = comp / src
         if p.is_file():
             items.append((dest, p.read_bytes(), 0o644))
-    unit = root / "packaging" / "linux" / "kinetrex-super.service"
+    unit = root / "packaging" / "linux" / "raptor.service"
     if unit.is_file():
-        items.append(("usr/lib/systemd/user/kinetrex-super.service", unit.read_bytes(), 0o644))
+        items.append(("usr/lib/systemd/user/raptor.service", unit.read_bytes(), 0o644))
     for src, dest in (
-        ("LICENSE", "usr/share/doc/ktx/LICENSE"),
-        ("packaging/LICENSE-BINARY.txt", "usr/share/doc/ktx/LICENSE-BINARY.txt"),
-        ("packaging/THIRD_PARTY_NOTICES.md", "usr/share/doc/ktx/THIRD_PARTY_NOTICES.md"),
+        ("LICENSE", "usr/share/doc/raptor/LICENSE"),
+        ("packaging/LICENSE-BINARY.txt", "usr/share/doc/raptor/LICENSE-BINARY.txt"),
+        ("packaging/THIRD_PARTY_NOTICES.md", "usr/share/doc/raptor/THIRD_PARTY_NOTICES.md"),
     ):
         p = root / src
         if p.is_file():
@@ -144,14 +144,14 @@ def build_deb(out_dir: Path, version: str, root: Path, binary: Path, arch: str =
     md5sums = "".join(f"{hashlib.md5(data).hexdigest()}  {rel}\n" for rel, data, _mode in items)
     installed_kib = max(1, sum(len(data) for _rel, data, _mode in items) // 1024)
     control = (
-        f"Package: ktx\n"
+        f"Package: raptor\n"
         f"Version: {version}-1\n"
         f"Section: utils\n"
         f"Priority: optional\n"
         f"Architecture: {arch}\n"
         f"Depends: libc6 (>= 2.31)\n"
         f"Installed-Size: {installed_kib}\n"
-        f"Maintainer: {VENDOR} <ktx@localhost>\n"
+        f"Maintainer: {VENDOR} <raptor@localhost>\n"
         f"Description: {SUMMARY}\n"
         f" RAPTOR is a cross-platform local AI cockpit and tooling layer for llama.cpp:\n"
         f" fit planner with measured benchmarks, RAM tools, doctor, managed\n"
@@ -166,7 +166,7 @@ def build_deb(out_dir: Path, version: str, root: Path, binary: Path, arch: str =
     control_tar_gz = _gzip_bytes(_tar_bytes(ctrl_entries, epoch))
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"ktx_{version}-1_{arch}.deb"
+    out = out_dir / f"raptor_{version}-1_{arch}.deb"
     blob = (b"!<arch>\n"
             + _ar_member("debian-binary", b"2.0\n", epoch)
             + _ar_member("control.tar.gz", control_tar_gz, epoch)
@@ -183,8 +183,8 @@ def build_arch(out_dir: Path, version: str, root: Path, binary: Path, arch: str 
     items = payload_files(root, binary)
     size = sum(len(data) for _rel, data, _mode in items)
     pkginfo = (
-        f"pkgname = ktx\n"
-        f"pkgbase = ktx\n"
+        f"pkgname = raptor\n"
+        f"pkgbase = raptor\n"
         f"pkgver = {version}-1\n"
         f"pkgdesc = {SUMMARY}\n"
         f"url = https://github.com/\n"
@@ -215,7 +215,7 @@ def build_arch(out_dir: Path, version: str, root: Path, binary: Path, arch: str 
         blob = proc.stdout
         ext = ".zst"
         used = "zstd"
-    out = out_dir / f"ktx-{version}-1-{arch}.pkg.tar{ext}"
+    out = out_dir / f"raptor-{version}-1-{arch}.pkg.tar{ext}"
     out.write_bytes(blob)
     print(f"  arch package compression: {used}")
     return out
@@ -223,30 +223,30 @@ def build_arch(out_dir: Path, version: str, root: Path, binary: Path, arch: str 
 
 # ---------------------------------------------------------------- portable tarball
 
-_TARBALL_README = """RAPTOR (ktx) {version} - portable Linux x64 build
+_TARBALL_README = """RAPTOR (raptor) {version} - portable Linux x64 build
 ================================================
 
-This folder contains the standalone single-file binary `ktx` (Python bundled
+This folder contains the standalone single-file binary `raptor` (Python bundled
 by PyInstaller; no system Python needed).
 
 Quick start
 -----------
-  ./ktx version
-  ./ktx doctor --disk
-  ./ktx models --all
-  ./ktx pull qwen3-4b
-  ./ktx run "hello" --max-tokens 128
-  ./ktx dashboard            # http://127.0.0.1:8095
+  ./raptor version
+  ./raptor doctor --disk
+  ./raptor models --all
+  ./raptor pull qwen3-4b
+  ./raptor run "hello" --max-tokens 128
+  ./raptor dashboard            # http://127.0.0.1:8095
 
 Install into ~/.local (optional)
 --------------------------------
-  install -Dm755 ktx ~/.local/bin/ktx
-  install -Dm644 completions/ktx.bash ~/.local/share/bash-completion/completions/ktx
-  install -Dm644 man/ktx.1 ~/.local/share/man/man1/ktx.1
-  cp kinetrex-super.service ~/.config/systemd/user/   # optional dashboard service
+  install -Dm755 raptor ~/.local/bin/raptor
+  install -Dm644 completions/raptor.bash ~/.local/share/bash-completion/completions/raptor
+  install -Dm644 man/raptor.1 ~/.local/share/man/man1/raptor.1
+  cp raptor.service ~/.config/systemd/user/   # optional dashboard service
 
 You still need a llama.cpp engine (llama-server + llama-bench): point
-`engine_dir` in ~/.kinetrex-super/config.json or KTX_ENGINE_DIR at it, or keep
+`engine_dir` in ~/.raptor/config.json or RAPTOR_ENGINE_DIR at it, or keep
 the engine folder next to the models.
 
 License: Apache-2.0 (see LICENSE). Upstream KineT-rex TUI modules are Apache-2.0.
@@ -257,23 +257,23 @@ def build_tarball(out_dir: Path, version: str, root: Path, binary: Path,
                   epoch: int | None = None) -> Path:
     epoch = _epoch() if epoch is None else epoch
     root = Path(root)
-    top = f"ktx-{version}-linux-x64"
+    top = f"raptor-{version}-linux-x64"
     entries: list[tuple[str, bytes | None, int]] = [(top + "/", None, 0o755)]
-    entries.append((top + "/ktx", Path(binary).read_bytes(), 0o755))
+    entries.append((top + "/raptor", Path(binary).read_bytes(), 0o755))
     entries.append((top + "/README.txt", _TARBALL_README.format(version=version).encode("utf-8"), 0o644))
     for sub, src in (
-        ("completions/ktx.bash", "packaging/completions/ktx.bash"),
-        ("completions/ktx.zsh", "packaging/completions/ktx.zsh"),
-        ("completions/ktx.fish", "packaging/completions/ktx.fish"),
-        ("man/ktx.1", "packaging/man/ktx.1"),
-        ("kinetrex-super.service", "packaging/linux/kinetrex-super.service"),
+        ("completions/raptor.bash", "packaging/completions/raptor.bash"),
+        ("completions/raptor.zsh", "packaging/completions/raptor.zsh"),
+        ("completions/raptor.fish", "packaging/completions/raptor.fish"),
+        ("man/raptor.1", "packaging/man/raptor.1"),
+        ("raptor.service", "packaging/linux/raptor.service"),
         ("LICENSE", "LICENSE"),
         ("LICENSE-BINARY.txt", "packaging/LICENSE-BINARY.txt"),
         ("THIRD_PARTY_NOTICES.md", "packaging/THIRD_PARTY_NOTICES.md"),
     ):
         p = root / src
         if p.is_file():
-            entries.append((top + "/" + sub, p.read_bytes(), 0o755 if sub == "ktx" else 0o644))
+            entries.append((top + "/" + sub, p.read_bytes(), 0o755 if sub == "raptor" else 0o644))
     # explicit directory entries so extraction does not depend on umask
     for d in (top + "/completions/", top + "/man/"):
         entries.insert(1, (d, None, 0o755))
@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mkpkg", description=__doc__.splitlines()[0])
     ap.add_argument("target", choices=["deb", "arch", "tarball", "all"])
     ap.add_argument("--version", required=True)
-    ap.add_argument("--binary", default="dist/ktx")
+    ap.add_argument("--binary", default="dist/raptor")
     ap.add_argument("--root", default=".")
     ap.add_argument("--out", default="dist/packages")
     ap.add_argument("--arch", default="amd64", help="Debian architecture name")

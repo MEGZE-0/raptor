@@ -25,8 +25,8 @@ jobs:
           python-version: "3.11"
       - name: Install test deps
         run: python -m pip install --upgrade pip psutil pillow pytest
-      - name: Run ktx unit tests
-        run: python -X utf8 -m pytest ktx/tests -q
+      - name: Run raptor unit tests
+        run: python -X utf8 -m pytest raptor/tests -q
 
   build:
     name: build ${{ matrix.os }}
@@ -36,11 +36,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact: ktx-windows-x64
-            exe: dist/ktx.exe
+            artifact: raptor-windows-x64
+            exe: dist/raptor.exe
           - os: ubuntu-latest
-            artifact: ktx-linux-x64
-            exe: dist/ktx
+            artifact: raptor-linux-x64
+            exe: dist/raptor
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
       - name: Install build deps
         run: python -m pip install --upgrade pip pyinstaller psutil pillow pytest
       - name: Build single-file binary
-        run: python -m PyInstaller --noconfirm --clean packaging/ktx.spec
+        run: python -m PyInstaller --noconfirm --clean packaging/raptor.spec
       - name: Smoke test binary
         shell: bash
         run: |
@@ -58,14 +58,14 @@ jobs:
           "${{ matrix.exe }}" --version
           "${{ matrix.exe }}" doctor --quick --json > doctor.json || true
           python -c "import json;d=json.load(open('doctor.json',encoding='utf-8'));print('doctor findings:',len(d['findings']))"
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn status --json > learn.json
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn teach "Lead with the direct answer, then add detail." --json > /dev/null
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn diff --json > /dev/null
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" learn undo --json > /dev/null
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train status --json > train.json
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train explain --json > /dev/null
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train setup --dry-run --json > /dev/null
-          KTX_HOME="$PWD/.ktx-smoke" "${{ matrix.exe }}" train list --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" learn status --json > learn.json
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" learn teach "Lead with the direct answer, then add detail." --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" learn diff --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" learn undo --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" train status --json > train.json
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" train explain --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" train setup --dry-run --json > /dev/null
+          RAPTOR_HOME="$PWD/.raptor-smoke" "${{ matrix.exe }}" train list --json > /dev/null
           python -c "import json;d=json.load(open('learn.json',encoding='utf-8'));print('learn version:',d['version'],'skills:',d['skill_count'])"
           python -c "import json;d=json.load(open('train.json',encoding='utf-8'));print('train adapters:',d['adapters'],'runtime ready:',d['venv_ready'])"
       - name: Build Linux packages (deb, Arch, rpm, tarball)
@@ -75,8 +75,8 @@ jobs:
           bash -n packaging/linux/build-packages.sh
           sudo apt-get update -qq
           sudo apt-get install -y -qq zstd rpm
-          chmod +x dist/ktx
-          KTX_BIN=dist/ktx KTX_OUT=dist/packages bash packaging/linux/build-packages.sh
+          chmod +x dist/raptor
+          RAPTOR_BIN=dist/raptor RAPTOR_OUT=dist/packages bash packaging/linux/build-packages.sh
           ls -lh dist/packages
           if command -v dpkg-deb >/dev/null 2>&1; then
             for f in dist/packages/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f" | head -20; done
@@ -93,7 +93,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: ktx-linux-packages
+          name: raptor-linux-packages
           path: dist/packages/*
           if-no-files-found: error
 
@@ -111,11 +111,11 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir -p release
-          cp artifacts/ktx-windows-x64/ktx.exe release/ktx-windows-x64.exe
-          cp artifacts/ktx-linux-x64/ktx release/ktx-linux-x64
-          chmod +x release/ktx-linux-x64
-          if [ -d artifacts/ktx-linux-packages ]; then
-            cp artifacts/ktx-linux-packages/* release/
+          cp artifacts/raptor-windows-x64/raptor.exe release/raptor-windows-x64.exe
+          cp artifacts/raptor-linux-x64/raptor release/raptor-linux-x64
+          chmod +x release/raptor-linux-x64
+          if [ -d artifacts/raptor-linux-packages ]; then
+            cp artifacts/raptor-linux-packages/* release/
           fi
           ls -lh release
       - uses: softprops/action-gh-release@v2

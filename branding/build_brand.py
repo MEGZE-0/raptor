@@ -1,7 +1,7 @@
-"""Build RAPTOR brand assets (SVG + PNG/ICO) from the ktx.brand pixel grids.
+"""Build RAPTOR brand assets (SVG + PNG/ICO) from the raptor.brand pixel grids.
 
 Run from the repo root with Pillow available (a build/test dependency, never
-needed by the ktx runtime):
+needed by the raptor runtime):
 
     .venv/Scripts/python.exe -X utf8 branding/build_brand.py
 
@@ -20,7 +20,7 @@ Outputs (branding/):
     raptor-social.png             1280x640 repository social preview
 
 Every pixel block is drawn at an integer scale (no resampling) so the 8-bit
-look stays crisp; the grids and palette are read from ktx.brand, the single
+look stays crisp; the grids and palette are read from raptor.brand, the single
 source of truth shared with the dashboard, report and favicon.
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ if str(ROOT) not in sys.path:
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 
-from ktx import brand  # noqa: E402
+from raptor import brand  # noqa: E402
 
 OUT = Path(__file__).resolve().parent
 C = brand.COLORS
@@ -299,9 +299,9 @@ def main() -> int:
 
     _compose(1400, 380, style="panel").save(OUT / "raptor-lockup.png")
     _compose(1600, 560, style="hero", mark_px=350, word_px=214, x_margin=96,
-             small="ktx  ·  local AI cockpit  ·  llama.cpp  ·  pixel skull").save(OUT / "raptor-banner.png")
+             small="raptor  ·  local AI cockpit  ·  llama.cpp  ·  pixel skull").save(OUT / "raptor-banner.png")
     _compose(1280, 640, style="hero", mark_px=320, word_px=188, center=True,
-             small="ktx  ·  local AI cockpit  ·  llama.cpp").save(OUT / "raptor-social.png")
+             small="raptor  ·  local AI cockpit  ·  llama.cpp").save(OUT / "raptor-social.png")
 
     print("RAPTOR brand assets written to", OUT)
     for p in sorted(OUT.iterdir()):

@@ -1,0 +1,17 @@
+[Unit]
+Description=RAPTOR dashboard (raptor dashboard + MODEL-ATLAS API bridge)
+Documentation=file:/usr/share/doc/raptor/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/raptor dashboard --host 127.0.0.1 --port 8095
+Restart=on-failure
+RestartSec=3
+# Modest hardening: the dashboard may need to read models under $HOME and
+# start llama-server, so home/system-wide read-only sandboxing is left off.
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

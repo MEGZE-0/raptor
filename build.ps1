@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Build RAPTOR (ktx) for Windows -> dist\ktx.exe
+  Build RAPTOR (raptor) for Windows -> dist\raptor.exe
 
 .DESCRIPTION
   Creates/reuses .venv, installs test + build dependencies, runs the unit tests,
@@ -44,15 +44,22 @@ Write-Host "==> installing dependencies"
 
 if (-not $SkipTests) {
     Write-Host "==> running unit tests"
-    & $vpy -X utf8 -m pytest ktx/tests -q
+    & $vpy -X utf8 -m pytest raptor/tests -q
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
 
-Write-Host "==> building dist\ktx.exe"
-& $vpy -m PyInstaller --noconfirm --clean packaging/ktx.spec
+Write-Host "==> building dist\raptor.exe"
+& $vpy -m PyInstaller --noconfirm --clean packaging/raptor.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
-$exe = Join-Path $root "dist\ktx.exe"
+$exe = Join-Path $root "dist\raptor.exe"
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 Write-Host "==> built $exe ($size MB)"
-Write-Host "    smoke test:  .\dist\ktx.exe version"
+
+Write-Host "==> building dist\RAPTOR-Setup.exe"
+& $vpy -m PyInstaller --noconfirm --clean packaging/raptor-setup.spec
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller setup build failed" }
+$setupExe = Join-Path $root "dist\RAPTOR-Setup.exe"
+$setupSize = [math]::Round((Get-Item $setupExe).Length / 1MB, 1)
+Write-Host "==> built $setupExe ($setupSize MB)"
+Write-Host "    smoke test:  .\dist\raptor.exe version"

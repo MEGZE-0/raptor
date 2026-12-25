@@ -1,13 +1,13 @@
 # RAPTOR brand assets
 
-**RAPTOR** — *Local inference, evolved.* — is the product identity of the `ktx`
+**RAPTOR** — *Local inference, evolved.* — is the product identity of the `raptor`
 local AI cockpit (formerly KineT-rex Super). The mascot is an original 8-bit
 pixel flaming skull: flame tongues and embers above, bone cranium, glowing amber
 eye sockets and a fanged jaw.
 
 ## Source of truth
 
-Every mark comes from the pixel grids in [`ktx/brand.py`](../ktx/brand.py):
+Every mark comes from the pixel grids in [`raptor/brand.py`](../raptor/brand.py):
 
 | Constant | Size | Used for |
 |---|---|---|
@@ -42,7 +42,7 @@ Outputs in this folder:
 | `raptor-icon.png` | 512 px app icon tile |
 | `raptor-mark.png` | 256 px mark tile |
 | `raptor-mark-transparent.png` | 512 px transparent sprite |
-| `raptor-icon.ico` | multi-size Windows icon (16, 24, 32, 48, 64, 128, 256) used by `packaging/ktx.spec` |
+| `raptor-icon.ico` | multi-size Windows icon (16, 24, 32, 48, 64, 128, 256) used by `packaging/raptor.spec` |
 | `raptor-lockup.png` | 1400 × 380 lockup on a dark glass panel |
 | `raptor-banner.png` | 1600 × 560 README hero banner |
 | `raptor-social.png` | 1280 × 640 repository social preview |
