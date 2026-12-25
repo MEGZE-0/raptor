@@ -617,13 +617,34 @@ def categorize_hf_model(repo_id: str, tags: list[str] | None = None,
         k in low_id for k in ("-vl-", "-vl_", "llava", "pixtral", "vision", "minicpm-v")
     ) or "multimodal" in low_tags:
         return "vision"
-    if any(k in low_id for k in ("coder", "codellama", "starcoder", "devstral", "codestral", "codegemma", "deepseek-coder")) or "code" in low_tags:
+    if any(k in low_id for k in ("coder", "codellama", "starcoder", "devstral", "codestral", "codegemma", "deepseek-coder", "agentic")) or "code" in low_tags:
         return "coding"
     if any(k in low_id for k in ("cyber", "security", "pentest", "whiterabbit", "lily-cyber")):
         return "security"
     if any(k in low_id for k in ("-r1", "qwq", "reasoning", "think", "gpt-oss")) or "reasoning" in low_tags:
         return "reasoning"
     return "llm"
+
+
+_UNCENSORED_MARKERS = (
+    "abliterated",
+    "uncensored",
+    "heretic",
+    "lorablated",
+    "dolphin",
+    "wizard-vicuna-uncensored",
+    "failspy",
+)
+
+
+def is_uncensored_hf(repo_id: str, tags: list[str] | None = None) -> bool:
+    """Return True if a Hugging Face repo_id or tags indicate an uncensored/abliterated model."""
+    low_id = (repo_id or "").lower()
+    low_tags = [str(t).lower() for t in (tags or [])]
+    return any(
+        marker in low_id or any(marker in tag for tag in low_tags)
+        for marker in _UNCENSORED_MARKERS
+    )
 
 
 def _pick_hf_quant(siblings: list[str] | None) -> str:
@@ -779,6 +800,7 @@ def assess_hf_compatibility(item: dict[str, Any], profile: Any | None = None,
         "id": repo_id,
         "name": repo_id.split("/")[-1],
         "category": cat,
+        "censored_mode": "uncensored" if is_uncensored_hf(repo_id, tags) else "censored",
         "pipeline_tag": pt or "",
         "downloads": int(item.get("downloads") or 0),
         "likes": int(item.get("likes") or 0),
@@ -803,6 +825,7 @@ def assess_hf_compatibility(item: dict[str, Any], profile: Any | None = None,
 
 
 def search_hf(query: str = "", *, category: str | None = None, compatible_only: bool = False,
+              censored: str | None = None,
               sort: str = "downloads", limit: int = 15, gguf_only: bool = True,
               token: str | None = None, endpoint: str | None = None, timeout: float = 20.0,
               profile: Any | None = None, ctx: int = 8192, kv: str = "q8") -> dict[str, Any]:
@@ -812,7 +835,19 @@ def search_hf(query: str = "", *, category: str | None = None, compatible_only: 
     prof = profile or probe()
     ep = hf_endpoint(endpoint)
     tok = hf_token(token)
-    fetch_limit = min(60, max(limit * (3 if (category or compatible_only or sort in ("score", "fit")) else 1), limit))
+    raw_cat = category.strip().lower() if category else None
+    cat_filter = "coding" if raw_cat in ("agentic", "agentic-coding") else raw_cat
+    censored_norm = censored.strip().lower() if censored else None
+    if censored_norm in ("", "all"):
+        censored_norm = None
+
+    fetch_limit = min(
+        60,
+        max(
+            limit * (3 if (cat_filter or compatible_only or censored_norm or sort in ("score", "fit")) else 1),
+            limit,
+        ),
+    )
     params: list[tuple[str, str]] = [
         ("sort", "likes" if sort == "likes" else "downloads"),
         ("direction", "-1"),
@@ -825,19 +860,25 @@ def search_hf(query: str = "", *, category: str | None = None, compatible_only: 
         ("expand[]", "gated"),
         ("expand[]", "gguf"),
     ]
-    cat_filter = category.strip().lower() if category else None
     effective_query = query.strip()
     if not effective_query and cat_filter:
-        effective_query = {
-            "coding": "coder",
-            "embedding": "embed",
-            "vision": "vl",
-            "speech": "whisper",
-            "reasoning": "reasoning",
-            "security": "cyber",
-            "image": "flux",
-            "video": "wan",
-        }.get(cat_filter, "")
+        if raw_cat in ("agentic", "agentic-coding"):
+            effective_query = "agentic"
+        else:
+            effective_query = {
+                "coding": "coder",
+                "embedding": "embed",
+                "vision": "vl",
+                "speech": "whisper",
+                "reasoning": "reasoning",
+                "security": "cyber",
+                "image": "flux",
+                "video": "wan",
+            }.get(cat_filter, "")
+    if censored_norm == "uncensored":
+        low_eq = effective_query.lower()
+        if "abliterated" not in low_eq and "uncensored" not in low_eq:
+            effective_query = f"{effective_query} abliterated".strip() if effective_query else "abliterated"
     if effective_query:
         params.append(("search", effective_query))
     if gguf_only:
@@ -853,6 +894,8 @@ def search_hf(query: str = "", *, category: str | None = None, compatible_only: 
             continue
         row = assess_hf_compatibility(item, prof, ctx=ctx, kv=kv)
         if cat_filter and row["category"] != cat_filter:
+            continue
+        if censored_norm in ("censored", "uncensored") and row["censored_mode"] != censored_norm:
             continue
         if compatible_only and not row["compatible"]:
             continue

@@ -182,20 +182,34 @@ def _shell_guided_chat(cfg: Config) -> int:
 
 
 def _shell_guided_search_and_pull(cfg: Config) -> int:
-    """Guided category search + one-number download for [2] Find & Download New Models."""
+    """Guided category + style search and one-number download for [2] Find & Download New Models."""
     from . import pull
     _out()
+    _out(tui.gradient_text("Step 1: What kind of AI do you want?"))
+    _out(f"  {paint('[1]', 'amber', 'bold')} General Chat")
+    _out(f"  {paint('[2]', 'amber', 'bold')} Coding & Agentic Coding")
+    _out(f"  {paint('[3]', 'amber', 'bold')} Deep Thinking / Math")
+    _out(f"  {paint('[4]', 'amber', 'bold')} Vision & Images")
+    _out(f"  {paint('[5]', 'amber', 'bold')} Search / Embeddings")
+    _out(f"  {paint('[6]', 'amber', 'bold')} Type custom keyword")
+    _out(f"  {paint('[0]', 'dim')} Back")
     try:
-        kind = input("What kind of AI do you want? (1=Chat, 2=Coding, 3=Thinking, 4=Vision, 5=Search by name): ").strip()
+        kind = input("Pick a category [1-6, 0=back]: ").strip()
     except (EOFError, KeyboardInterrupt):
         _out()
         return 0
     if not kind or kind == "0":
         return 0
-    cat_map = {"1": "llm", "2": "coding", "3": "reasoning", "4": "vision"}
+    cat_map = {
+        "1": "llm",
+        "2": "coding",
+        "3": "reasoning",
+        "4": "vision",
+        "5": "embedding",
+    }
     cat: str | None = cat_map.get(kind)
     query = ""
-    if kind == "5":
+    if kind == "6":
         try:
             query = input("Enter model name or keyword to search: ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -206,6 +220,24 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
     elif kind not in cat_map:
         _out(paint("Invalid choice. Returning to menu.", "dim"))
         return 0
+
+    _out()
+    _out(tui.gradient_text("Step 2: Pick model style"))
+    _out(f"  {paint('[1]', 'amber', 'bold')} Standard (Censored)")
+    _out(f"  {paint('[2]', 'amber', 'bold')} Uncensored (Abliterated)")
+    _out(f"  {paint('[3]', 'amber', 'bold')} Both")
+    try:
+        style_pick = input("Pick a style [1-3, Enter=Both]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        _out()
+        return 0
+    if style_pick == "0":
+        return 0
+    censored_map = {"1": "censored", "2": "uncensored", "3": None, "": None}
+    if style_pick not in censored_map:
+        _out(paint("Invalid choice. Showing Both.", "dim"))
+    censored = censored_map.get(style_pick)
+
     ctx = int(cfg.get("ctx") or 8192)
     kv = str(cfg.get("kv") or "q8")
     try:
@@ -213,6 +245,7 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
             res = pull.search_hf(
                 query,
                 category=cat,
+                censored=censored,
                 compatible_only=False,
                 sort="score",
                 limit=15,
@@ -232,18 +265,20 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
         sc = int(r.get("score", 0))
         rt = str(r.get("rating", ""))
         sz = f"~{r['est_size_gb']:.1f} GB" if r.get("est_size_gb") else "?"
+        mode = r.get("censored_mode", "censored")
+        style_txt = paint("Uncensored", "magenta") if mode == "uncensored" else paint("Standard", "dim")
         tbl.append([
             str(idx),
-            _score_text(sc, rt),
+            tui.score_badge(sc, width=12),
             _rating_pill(rt),
+            style_txt,
             sz,
             r.get("speed_plain", r.get("est_speed", "—")),
-            r.get("purpose_plain", r.get("category", "—")),
             r["id"],
         ])
     _out()
     _out(tui.gradient_text("Recommended Downloads (Higher Score = Better for Your PC)"))
-    _out(table(tbl, ["#", "Score /100", "Rating", "Size", "Speed", "What it does", "Model"]))
+    _out(table(tbl, ["#", "Score /100", "Rating", "Style", "Size", "Speed", "Model"]))
     _out()
     try:
         pick = input("Type a number to download (or Enter to go back): ").strip()
@@ -256,11 +291,49 @@ def _shell_guided_search_and_pull(cfg: Config) -> int:
         _out(paint("Invalid number.", "red"))
         return 1
     repo_id = results[int(pick) - 1]["id"]
-    return main(["pull", repo_id])
+    rc = main(["pull", repo_id])
+    if rc != 0:
+        return rc
+    downloaded_model_id = repo_id
+    slug = repo_id.split("/")[-1].lower()
+    for m in _models(use_cache=False):
+        if slug in m.id.lower() or slug in m.folder.lower() or slug in m.path.lower():
+            downloaded_model_id = m.id
+            break
+    try:
+        ans = input("Start chatting with this model now? [Y/n]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        _out()
+        return 0
+    if ans in ("", "y", "yes"):
+        return main(["chat", downloaded_model_id])
+    return 0
 
 
 def cmd_shell(args, cfg: Config) -> int:
     """Interactive RAPTOR cockpit shell (`raptor> `)."""
+    models = _models()
+    if not models:
+        if not (cfg.get("model_roots") or []):
+            _out(paint("No local AI models configured yet. Scanning your PC drives for existing GGUF models...", "yellow"))
+            from .gguf import list_drives
+            found, folders = _scan_drives_with_progress(list_drives(), show_progress=True)
+            if folders:
+                _save_discovered_roots(cfg, folders)
+            models = _models(use_cache=False) if found else []
+            if models:
+                _out(paint(f"✔ Found {len(models)} local model(s) across {len(folders)} folder(s).", "green"))
+        if not models:
+            _out(paint("No local models found on this PC yet.", "yellow"))
+            _out(paint("Use [2] Find & Download New Models to download a compatible model in one click.", "dim"))
+            if tui.is_tty() and sys.stdin and sys.stdin.isatty():
+                try:
+                    go = input("Open [2] Find & Download New Models now? [Y/n]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    _out()
+                    go = "n"
+                if go in ("", "y", "yes", "2"):
+                    _shell_guided_search_and_pull(cfg)
     _out(paint("RAPTOR cockpit · enter a number (1-7, 0=exit) or type a command (models, search, chat, scan, home, help)", "dim"))
     while True:
         if tui.is_tty() and tui.supports_color():
@@ -498,6 +571,13 @@ def cmd_home(args, cfg: Config) -> int:
     from . import server as srv
     p = _profile(cfg)
     models = _models()
+    if not models and not (cfg.get("model_roots") or []):
+        from .gguf import list_drives
+        found, folders = _scan_drives_with_progress(list_drives(), show_progress=False)
+        if folders:
+            _save_discovered_roots(cfg, folders)
+        if found:
+            models = _models(use_cache=False)
     st = srv.status()
     srv_str = (
         paint(f"Running ({st.get('model')})", "green")
@@ -578,6 +658,13 @@ def cmd_home(args, cfg: Config) -> int:
             paint(str(pick_plan.get("plain_reason") or pick_plan.get("verdict") or ""), "dim"),
         ]
         panels.append(tui.box("Best Model For Your PC", rec_lines))
+    elif not models:
+        empty_lines = [
+            paint("No local AI models found on this PC yet.", "yellow", "bold"),
+            "Run [2] Find & Download New Models to search and download a compatible model,",
+            "or run [7] Scan Full PC / Drives for Models if you already have GGUF files.",
+        ]
+        panels.append(tui.box("No Local Models Found", empty_lines))
 
     menu_lines = []
     for num, label, desc in [
@@ -1852,14 +1939,20 @@ def cmd_search(args, cfg: Config) -> int:
     from . import pull
     query = " ".join(args.query) if isinstance(args.query, list) else (args.query or "")
     cat = getattr(args, "category", None)
-    if not query.strip() and not cat:
-        _out("usage: raptor search <query> [--category llm|coding|reasoning|vision|embedding|speech|security] [--compatible]")
+    censored: str | None = None
+    if getattr(args, "uncensored", False) and not getattr(args, "censored", False):
+        censored = "uncensored"
+    elif getattr(args, "censored", False) and not getattr(args, "uncensored", False):
+        censored = "censored"
+    if not query.strip() and not cat and not censored:
+        _out("usage: raptor search <query> [--category llm|coding|reasoning|vision|embedding|speech|security] [--uncensored|--censored] [--compatible]")
         return 2
     ctx = getattr(args, "ctx", None) or int(cfg.get("ctx") or 8192)
     kv = getattr(args, "kv", None) or str(cfg.get("kv") or "q8")
     token = args.token if isinstance(getattr(args, "token", None), str) else None
     search_kwargs = dict(
         category=cat,
+        censored=censored,
         compatible_only=bool(getattr(args, "compatible", False)),
         sort=str(getattr(args, "sort", "score") or "score"),
         limit=int(getattr(args, "limit", 15) or 15),
@@ -1872,7 +1965,7 @@ def cmd_search(args, cfg: Config) -> int:
         if args.json:
             res = pull.search_hf(query, **search_kwargs)
         else:
-            with tui.Spinner(f"Searching Hugging Face for '{query or cat}'..."):
+            with tui.Spinner(f"Searching Hugging Face for '{query or cat or censored}'..."):
                 res = pull.search_hf(query, **search_kwargs)
     except pull.PullError as e:
         if args.json:
@@ -1893,22 +1986,25 @@ def cmd_search(args, cfg: Config) -> int:
         )
     )
     if not res["results"]:
-        _out(paint("  no matching models found (try dropping --compatible or --category)", "dim"))
+        _out(paint("  no matching models found (try dropping --compatible, --category, or --uncensored)", "dim"))
         return 0
     tbl = []
     for r in res["results"]:
         sc = int(r.get("score", 0))
         rt = str(r.get("rating", ""))
         sz = f"~{r['est_size_gb']:.1f} GB" if r.get("est_size_gb") else "?"
+        mode = r.get("censored_mode", "censored")
+        style_txt = paint("Uncensored", "magenta") if mode == "uncensored" else paint("Standard", "dim")
         tbl.append([
             tui.score_badge(sc, width=14),
             _rating_pill(rt),
+            style_txt,
             r.get("speed_plain", r.get("est_speed", "—")),
             sz,
             r.get("purpose_plain", r.get("category", "—")),
             r["id"],
         ])
-    _out(table(tbl, ["Score /100", "Rating", "Speed", "Size", "Good For", "Repo"]))
+    _out(table(tbl, ["Score /100", "Rating", "Style", "Speed", "Size", "Good For", "Repo"]))
     _out()
     _out(paint("Higher Score = Better for Your PC · Download any model with: raptor pull <Repo>", "dim"))
     return 0
@@ -2587,6 +2683,8 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=["llm", "coding", "reasoning", "vision", "embedding", "speech", "security", "image", "video"],
                    help="filter by model category")
     p.add_argument("--compatible", action="store_true", help="only show models compatible with this device")
+    p.add_argument("--uncensored", action="store_true", help="only show uncensored / abliterated models")
+    p.add_argument("--censored", action="store_true", help="only show standard (censored) models")
     p.add_argument("--sort", default="score", choices=["score", "fit", "downloads", "likes"], help="sort order (default: score)")
     p.add_argument("--limit", type=int, default=15, help="maximum results (default 15)")
     p.add_argument("--ctx", type=int, default=None, help="context length for compatibility check")

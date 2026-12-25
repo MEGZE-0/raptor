@@ -1066,6 +1066,139 @@ def test_cmd_scan_json_purity(monkeypatch, tmp_path, capsys):
     assert Path(payload["models"][0]["path"]) == gguf_file
 
 
+def test_pull_search_hf_censored_filtering(monkeypatch):
+    from raptor import pull
+
+    seen_urls: list[str] = []
+    mock_items = [
+        {
+            "id": "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+            "downloads": 50000,
+            "likes": 400,
+            "tags": ["gguf", "coder"],
+            "pipeline_tag": "text-generation",
+            "siblings": [{"rfilename": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", "size": 4_500_000_000}],
+            "gguf": {"total": 7_000_000_000},
+        },
+        {
+            "id": "failspy/Meta-Llama-3-8B-Instruct-abliterated-v3-GGUF",
+            "downloads": 30000,
+            "likes": 350,
+            "tags": ["gguf", "abliterated", "coder"],
+            "pipeline_tag": "text-generation",
+            "siblings": [{"rfilename": "model-Q4_K_M.gguf", "size": 4_800_000_000}],
+            "gguf": {"total": 8_000_000_000},
+        },
+        {
+            "id": "cognitivecomputations/dolphin-2.9-llama3-8b-GGUF",
+            "downloads": 20000,
+            "likes": 250,
+            "tags": ["gguf", "uncensored"],
+            "pipeline_tag": "text-generation",
+            "siblings": [{"rfilename": "dolphin-Q4_K_M.gguf", "size": 4_800_000_000}],
+            "gguf": {"total": 8_000_000_000},
+        },
+    ]
+
+    def fake_api_json(url, token=None, timeout=20.0):
+        seen_urls.append(url)
+        return mock_items, {}
+
+    monkeypatch.setattr(pull, "_api_json", fake_api_json)
+    prof = make_profile()
+
+    uncensored_res = pull.search_hf("coder", censored="uncensored", profile=prof)
+    assert uncensored_res["ok"] is True
+    assert "abliterated" in seen_urls[-1]
+    ids_unc = [r["id"] for r in uncensored_res["results"]]
+    assert ids_unc == [
+        "failspy/Meta-Llama-3-8B-Instruct-abliterated-v3-GGUF",
+        "cognitivecomputations/dolphin-2.9-llama3-8b-GGUF",
+    ]
+    assert all(r["censored_mode"] == "uncensored" for r in uncensored_res["results"])
+
+    censored_res = pull.search_hf("coder", censored="censored", profile=prof)
+    ids_cen = [r["id"] for r in censored_res["results"]]
+    assert ids_cen == ["bartowski/Qwen2.5-Coder-7B-Instruct-GGUF"]
+    assert all(r["censored_mode"] == "censored" for r in censored_res["results"])
+
+    agentic_res = pull.search_hf("", category="agentic-coding", profile=prof)
+    assert agentic_res["category"] == "coding"
+    assert "search=agentic" in seen_urls[-1]
+
+
+def test_dashboard_api_scan_and_hf_search_censored(monkeypatch, tmp_path):
+    import http.client
+    import threading
+    from raptor import dashboard, gguf, pull
+    from raptor.config import Config
+
+    cfg = Config()
+    cfg.data["model_roots"] = []
+    saved_calls: list[list[str]] = []
+    monkeypatch.setattr(cfg, "save", lambda: saved_calls.append(list(cfg.data["model_roots"])))
+    discovered_dir = tmp_path / "found-models"
+    discovered_dir.mkdir()
+    fake_model = discovered_dir / "qwen-coder-abliterated-q4_k_m.gguf"
+    fake_model.write_bytes(b"GGUF" + b"\x00" * 64)
+
+    monkeypatch.setattr(gguf, "scan_drives", lambda *a, **kw: (["m1"], [discovered_dir]))
+    monkeypatch.setattr(dashboard, "_models", lambda *a, **kw: [{"name": "qwen-coder-abliterated"}])
+    monkeypatch.setattr(dashboard, "_profile", lambda *a, **kw: make_profile())
+
+    mock_hf_items = [
+        {
+            "id": "bartowski/Qwen2.5-Coder-7B-Instruct-GGUF",
+            "downloads": 50000,
+            "likes": 400,
+            "tags": ["gguf", "coder"],
+            "pipeline_tag": "text-generation",
+            "siblings": [{"rfilename": "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf", "size": 4_500_000_000}],
+            "gguf": {"total": 7_000_000_000},
+        },
+        {
+            "id": "failspy/Qwen2.5-Coder-7B-abliterated-GGUF",
+            "downloads": 15000,
+            "likes": 200,
+            "tags": ["gguf", "abliterated", "coder"],
+            "pipeline_tag": "text-generation",
+            "siblings": [{"rfilename": "Qwen2.5-Coder-7B-abliterated-Q4_K_M.gguf", "size": 4_500_000_000}],
+            "gguf": {"total": 7_000_000_000},
+        },
+    ]
+    monkeypatch.setattr(pull, "_api_json", lambda *a, **kw: (mock_hf_items, {}))
+
+    httpd = dashboard.make_server(port=0, host="127.0.0.1", cfg=cfg)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/scan", body=b"{}", headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        scan_body = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert scan_body["ok"] is True
+        assert scan_body["count"] == 1
+        assert str(discovered_dir) in scan_body["folders"]
+        assert str(discovered_dir) in scan_body["added"]
+        conn.close()
+
+        conn2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn2.request("GET", "/api/hf/search?category=coding&censored=uncensored&limit=3")
+        resp2 = conn2.getresponse()
+        hf_body = json.loads(resp2.read().decode("utf-8"))
+        assert resp2.status == 200
+        assert hf_body["ok"] is True
+        assert len(hf_body["results"]) == 1
+        assert hf_body["results"][0]["id"] == "failspy/Qwen2.5-Coder-7B-abliterated-GGUF"
+        assert hf_body["results"][0]["censored_mode"] == "uncensored"
+        conn2.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 
 
 

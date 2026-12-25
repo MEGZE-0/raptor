@@ -83,9 +83,27 @@ def _models(max_age: float = 60.0, force: bool = False):
     from .gguf import scan_models
     now = time.time()
     if force or _cache["models"] is None or now - _cache["models_at"] > max_age:
-        _cache["models"] = scan_models()
+        _cache["models"] = scan_models(use_cache=not force)
         _cache["models_at"] = now
     return _cache["models"]
+
+
+def _save_discovered_roots(cfg: Config, folders: list[Path]) -> list[str]:
+    """Merge discovered model parent folders into config.json model_roots and save."""
+    existing = [str(x) for x in (cfg.data.get("model_roots") or []) if str(x).strip()]
+    seen = {os.path.normcase(os.path.abspath(x)) for x in existing}
+    added: list[str] = []
+    for f in folders:
+        s = str(f)
+        norm = os.path.normcase(os.path.abspath(s))
+        if norm not in seen:
+            seen.add(norm)
+            existing.append(s)
+            added.append(s)
+    if added:
+        cfg.data["model_roots"] = existing
+        cfg.save()
+    return added
 
 
 def api_status(cfg: Config) -> dict[str, Any]:
@@ -262,6 +280,7 @@ class Handler(BaseHTTPRequestHandler):
                 from . import pull
                 q = (qs.get("q", [""])[0] or "").strip()
                 cat = (qs.get("category", [""])[0] or "").strip() or None
+                censored = (qs.get("censored", [""])[0] or "").strip() or None
                 compat = qs.get("compatible", ["0"])[0] in ("1", "true", "yes")
                 sort = (qs.get("sort", ["score"])[0] or "score").strip()
                 limit = int(qs.get("limit", ["15"])[0] or 15)
@@ -269,7 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                 kv = qs.get("kv", [None])[0] or str(cfg.get("kv") or "q8")
                 try:
                     return self._json(pull.search_hf(
-                        q, category=cat, compatible_only=compat, sort=sort,
+                        q, category=cat, censored=censored, compatible_only=compat, sort=sort,
                         limit=min(40, max(1, limit)), ctx=ctx, kv=kv,
                     ))
                 except pull.PullError as e:
@@ -319,6 +338,18 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         cfg = self.cfg
         try:
+            if path == "/api/scan":
+                from . import gguf
+                with _lock:
+                    _, folders = gguf.scan_drives()
+                    added = _save_discovered_roots(cfg, folders)
+                    models = _models(force=True)
+                return self._json({
+                    "ok": True,
+                    "count": len(models),
+                    "folders": [str(f) for f in folders],
+                    "added": added,
+                })
             if path == "/api/ram/clean":
                 from . import ramtool
                 with _lock:
@@ -424,7 +455,7 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
     print(f"RAPTOR {__version__} dashboard on http://{host}:{port}", flush=True)
     print(f"  atlas:   {atlas or '(not found — serving built-in console at /console)'}", flush=True)
     print(f"  console: http://{host}:{port}/console", flush=True)
-    print("  API:     /api/status /api/models /api/hf/search /api/pull /api/doctor /api/ram /api/server /api/learn /api/train /api/brand", flush=True)
+    print("  API:     /api/status /api/models /api/scan /api/hf/search /api/pull /api/doctor /api/ram /api/server /api/learn /api/train /api/brand", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     try:
         srv.serve_forever(poll_interval=0.5)
@@ -438,10 +469,10 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
 
 CONSOLE_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RAPTOR Console — local AI cockpit</title>
+<title>RAPTOR Console — Your Local AI Cockpit</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
-:root{--bg:#0b0d10;--panel:#12161c;--panel2:#171c23;--line:#26303a;--ink:#f2efe9;--dim:#8e9baa;--amber:#ffa13a;--amber-hi:#ffc15e;--ember:#ff6e1f;--green:#6fe3a1;--red:#ff6b5e;--blue:#6fb4ff;--mono:ui-monospace,'Cascadia Code',Consolas,monospace}
+:root{--bg:#0b0d10;--panel:#12161c;--panel2:#171c23;--line:#26303a;--ink:#f2efe9;--dim:#8e9baa;--amber:#ffa13a;--amber-hi:#ffc15e;--ember:#ff6e1f;--green:#6fe3a1;--red:#ff6b5e;--blue:#6fb4ff;--purple:#c084fc;--mono:ui-monospace,'Cascadia Code',Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
 header{display:flex;gap:14px;align-items:center;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:#0d1014ee;backdrop-filter:blur(8px);z-index:5}
 header h1{font-size:16px;margin:0;letter-spacing:.06em}header h1 b{color:var(--amber)}
@@ -450,80 +481,128 @@ nav a:hover,nav button:hover{border-color:var(--amber)}main{display:grid;grid-te
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}.span4{grid-column:span 4}.span6{grid-column:span 6}.span8{grid-column:span 8}.span12{grid-column:span 12}
 @media(max-width:1000px){.span4,.span6,.span8{grid-column:span 12}}
 .card h2{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+.hero{background:linear-gradient(135deg,#151b24 0%,#12161c 55%,#1a1510 100%);border:1px solid #33404e;display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;padding:18px 20px}
+.hero-left{flex:1;min-width:260px}.hero-title{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--amber);font-weight:700;margin-bottom:6px}
+.hero-name{font-size:22px;font-weight:700;line-height:1.25;margin-bottom:6px}
+.hero-score{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}
+.hero-score .bigscore{font-size:26px;font-weight:750;font-variant-numeric:tabular-nums}
+.hero-score .sbar{width:160px;height:10px}
+.hero-actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .big{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}.sub{color:var(--dim);font-size:12px}
 .bar{height:9px;background:#1e2833;border-radius:9px;overflow:hidden;margin:8px 0 4px;display:flex}.bar i{display:block;height:100%}
-.score-wrap{display:flex;align-items:center;gap:8px;white-space:nowrap}.sbar{width:84px;height:7px;background:#1e2833;border-radius:999px;overflow:hidden;display:inline-block;flex-shrink:0}.sbar i{display:block;height:100%;background:linear-gradient(90deg, #ff4826, #ffa13a, #ffe27a, #6fe3a1, #38bdf8, #a855f7);border-radius:999px}
+.score-wrap{display:flex;align-items:center;gap:8px;white-space:nowrap}.sbar{width:84px;height:7px;background:#1e2833;border-radius:999px;overflow:hidden;display:inline-block;flex-shrink:0}.sbar i{display:block;height:100%;background:linear-gradient(90deg,#ff4826,#ffa13a,#ffe27a,#6fe3a1,#38bdf8,#a855f7);border-radius:999px}
 code,.mono{font-family:var(--mono);font-size:12px}pre{font-family:var(--mono);font-size:12px;background:#0b0f13;border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;max-height:280px;white-space:pre-wrap}
 table{width:100%;border-collapse:collapse;font-size:12.5px}th{color:var(--dim);text-align:left;font-weight:600;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:5px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel)}
 td{padding:5px 6px;border-bottom:1px solid #1c2630;vertical-align:top}tr:hover td{background:#18212b}.tablewrap{max-height:520px;overflow:auto}
-.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid;white-space:nowrap}
 .p-gpu{color:var(--green);border-color:#2e6b45;background:#12261a}.p-hybrid{color:var(--amber);border-color:#6e5220;background:#261d0e}.p-mmap{color:#ff9f6e;border-color:#6e3a20;background:#26160e}
 .p-unsupported{color:var(--red);border-color:#6e2a26;background:#261110}.p-runner{color:var(--blue);border-color:#214f78;background:#0f1f2e}.p-companion,.p-cpu{color:var(--dim);border-color:var(--line)}
 .r-best{color:var(--green);border-color:#2e6b45;background:#12261a}.r-great{color:var(--amber-hi);border-color:#6e5220;background:#261d0e}.r-good{color:var(--blue);border-color:#214f78;background:#0f1f2e}.r-slow{color:#ff9f6e;border-color:#6e3a20;background:#26160e}.r-wont{color:var(--red);border-color:#6e2a26;background:#261110}
+.s-std{color:var(--dim);border-color:#344150;background:#141a22}.s-unc{color:var(--purple);border-color:#5b3286;background:#1e122b}
 .ok{color:var(--green)}.warn{color:var(--amber)}.fail{color:var(--red)}button.act{background:#1b2530;color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px 12px;cursor:pointer;font:inherit}
-button.act:hover{border-color:var(--amber)}button.act.primary{border-color:#7a5a22;background:#2a2010;color:var(--amber)}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button.act:hover{border-color:var(--amber)}button.act.primary{border-color:#7a5a22;background:#2a2010;color:var(--amber);font-weight:600}
+button.act.launch{border-color:#2e6b45;background:#132b1c;color:var(--green);font-weight:650;padding:9px 16px;font-size:14px}
+button.act.launch:hover{border-color:var(--green);background:#193825}
+.pillbtn{background:#141920;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:5px 12px;cursor:pointer;font:inherit;font-size:12.5px;transition:all .12s}
+.pillbtn:hover{border-color:var(--amber);color:var(--ink)}.pillbtn.active{background:#2a2010;border-color:var(--amber);color:var(--amber);font-weight:600}
+.pillbtn.unc.active{background:#1e122b;border-color:var(--purple);color:var(--purple)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);border-radius:7px;padding:6px 9px;font:inherit}
 .finding{display:flex;gap:8px;padding:4px 0;border-bottom:1px solid #1a232c;font-size:12.5px}.finding .tag{font-weight:700;min-width:56px}.dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
 .dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}.dot.off{background:#4a5a6a}
 </style></head><body>
-<header><img src="/favicon.svg" alt="RAPTOR" width="34" height="34" style="image-rendering:pixelated;border-radius:8px"><h1><b style="color:var(--amber)">RAPTOR</b> <span class="sub" id="ver"></span></h1><span class="sub">Local inference, evolved.</span>
-<div class="row" style="margin-left:12px"><span class="dot off" id="srvdot"></span><span class="sub" id="srvlabel">server: checking…</span></div>
+<header><img src="/favicon.svg" alt="RAPTOR" width="34" height="34" style="image-rendering:pixelated;border-radius:8px"><h1><b style="color:var(--amber)">RAPTOR</b> <span class="sub" id="ver"></span></h1><span class="sub">Local inference, evolved. · Your Local AI Cockpit</span>
+<div class="row" style="margin-left:12px"><span class="dot off" id="srvdot"></span><span class="sub" id="srvlabel">AI server: checking…</span></div>
 <nav><a href="/atlas" id="atlLink" style="display:none">Atlas ↗</a><a href="/console">Console</a><button onclick="loadAll()">Refresh</button></nav></header>
 <main>
- <div class="card span4"><h2>Hardware</h2><div id="hw" class="sub">loading…</div></div>
- <div class="card span4"><h2>Memory</h2><div id="mem">loading…</div><div class="row" style="margin-top:10px"><button class="act" onclick="ramClean(true)">Preview clean</button><button class="act primary" onclick="ramClean(false)">Clean RAM (safe)</button></div><div class="sub" id="rammsg" style="margin-top:8px"></div></div>
- <div class="card span4"><h2>Model server</h2><div id="srvbox" class="sub">loading…</div><div class="row" style="margin-top:8px"><button class="act" onclick="srvStop()">Stop server</button></div><pre id="srvlog" style="margin-top:8px;display:none"></pre></div>
- <div class="card span12"><h2>Models <span class="sub" id="mcount"></span></h2>
-  <div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="filter models…" style="flex:1;min-width:180px" oninput="renderModels()"><select id="ctxsel" onchange="loadModels()"><option value="4096">ctx 4096</option><option value="8192" selected>ctx 8192</option><option value="16384">ctx 16384</option><option value="32768">ctx 32768</option></select><select id="kvsel" onchange="loadModels()"><option value="q8" selected>KV q8</option><option value="f16">KV f16</option><option value="q4">KV q4</option></select></div>
-  <div class="tablewrap"><table><thead><tr><th>Score /100</th><th>Rating</th><th>Model</th><th>Location</th><th>Size</th><th>Good For</th><th>Speed</th><th>Why</th><th></th></tr></thead><tbody id="mbody"></tbody></table></div></div>
- <div class="card span12"><h2>Hugging Face Model Search &amp; Download <span class="sub" id="hfdev"></span></h2>
-  <div class="row" style="margin-bottom:8px">
-   <input id="hfq" placeholder="search Hugging Face (e.g. qwen3, coder, embedding, vision)…" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')searchHF()">
-   <select id="hfcat"><option value="">All categories</option><option value="llm">llm</option><option value="coding">coding</option><option value="reasoning">reasoning</option><option value="vision">vision</option><option value="embedding">embedding</option><option value="speech">speech</option><option value="security">security</option><option value="image">image</option><option value="video">video</option></select>
-   <label class="sub" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="hfcompat" checked> Compatible only</label>
-   <button class="act primary" onclick="searchHF()">Search HF</button>
+ <div class="card span12 hero" id="hero">
+  <div class="hero-left">
+   <div class="hero-title">Best Model For Your PC</div>
+   <div id="heroBody" class="sub">Finding the best AI model for your PC…</div>
   </div>
-  <div class="sub" id="hfmsg" style="margin-bottom:6px"></div>
-  <div class="tablewrap" style="max-height:360px"><table><thead><tr><th>Score /100</th><th>Rating</th><th>Model</th><th>Est. Size</th><th>What it does</th><th>Plain Verdict</th><th></th></tr></thead><tbody id="hfbody"></tbody></table></div>
+  <div class="hero-actions">
+   <button class="act launch" id="heroLaunchBtn" style="display:none" onclick="launchBestModel()">▶ Launch Best Model</button>
+   <button class="act primary" id="scanBtn" onclick="scanFullPC()">Scan Full PC for Models</button>
+  </div>
  </div>
- <div class="card span8"><h2>Doctor</h2><div class="row" style="margin-bottom:8px"><button class="act" onclick="runDoctor(false)">Run full doctor</button><button class="act" onclick="runDoctor(true)">Quick check</button><span class="sub" id="docsum"></span></div><div id="doc"></div></div>
- <div class="card span4"><h2>Top processes (RSS)</h2><div id="top" class="sub">loading…</div><h2 style="margin-top:14px">RAM clean log</h2><div id="ramlog" class="sub">no cleans logged yet</div></div>
+
+ <div class="card span4"><h2>Graphics Card &amp; Disk Space</h2><div id="hw" class="sub">loading…</div></div>
+ <div class="card span4"><h2>System Memory</h2><div id="mem">loading…</div><div class="row" style="margin-top:10px"><button class="act" onclick="ramClean(true)">Preview Free Up</button><button class="act primary" onclick="ramClean(false)">Free Up Memory</button></div><div class="sub" id="rammsg" style="margin-top:8px"></div></div>
+ <div class="card span4"><h2>AI Model Server</h2><div id="srvbox" class="sub">loading…</div><div class="row" style="margin-top:8px"><button class="act" onclick="srvStop()">Stop Server</button></div><pre id="srvlog" style="margin-top:8px;display:none"></pre></div>
+
+ <div class="card span12" id="hfCard"><h2>Zero-Typing Hugging Face Finder <span class="sub" id="hfdev"></span></h2>
+  <div class="row" style="margin-bottom:8px">
+   <span class="sub" style="min-width:66px">Category:</span>
+   <button class="pillbtn active" data-hfcat="llm" onclick="pickHfCat(this)">Chat</button>
+   <button class="pillbtn" data-hfcat="coding" onclick="pickHfCat(this)">Coding / Agentic</button>
+   <button class="pillbtn" data-hfcat="reasoning" onclick="pickHfCat(this)">Thinking</button>
+   <button class="pillbtn" data-hfcat="vision" onclick="pickHfCat(this)">Vision</button>
+   <button class="pillbtn" data-hfcat="embedding" onclick="pickHfCat(this)">Embedding</button>
+   <button class="pillbtn" data-hfcat="" onclick="pickHfCat(this)">All</button>
+  </div>
+  <div class="row" style="margin-bottom:10px">
+   <span class="sub" style="min-width:66px">Style:</span>
+   <button class="pillbtn active" data-hfcens="" onclick="pickHfStyle(this)">Both</button>
+   <button class="pillbtn" data-hfcens="censored" onclick="pickHfStyle(this)">Standard</button>
+   <button class="pillbtn unc" data-hfcens="uncensored" onclick="pickHfStyle(this)">Uncensored</button>
+   <label class="sub" style="display:flex;align-items:center;gap:4px;margin-left:8px"><input type="checkbox" id="hfcompat" checked onchange="searchHF()"> Compatible only</label>
+   <input id="hfq" placeholder="Optional keyword (e.g. qwen3, deepseek)…" style="flex:1;min-width:180px" onkeydown="if(event.key==='Enter')searchHF()">
+   <button class="act primary" onclick="searchHF()">Search</button>
+  </div>
+  <div class="sub" id="hfmsg" style="margin-bottom:6px">Click any pill above to find models scored for your PC.</div>
+  <div class="tablewrap" style="max-height:380px"><table><thead><tr><th>Score /100</th><th>Rating</th><th>Style</th><th>Model</th><th>Est. Size</th><th>What it does</th><th>Plain Verdict</th><th></th></tr></thead><tbody id="hfbody"></tbody></table></div>
+ </div>
+
+ <div class="card span12"><h2>My Local Models <span class="sub" id="mcount"></span></h2>
+  <div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="filter local models…" style="flex:1;min-width:180px" oninput="renderModels()"><select id="ctxsel" onchange="loadModels()"><option value="4096">ctx 4096</option><option value="8192" selected>ctx 8192</option><option value="16384">ctx 16384</option><option value="32768">ctx 32768</option></select><select id="kvsel" onchange="loadModels()"><option value="q8" selected>KV q8</option><option value="f16">KV f16</option><option value="q4">KV q4</option></select></div>
+  <div class="tablewrap"><table><thead><tr><th>Score /100</th><th>Rating</th><th>Model</th><th>Location</th><th>Size</th><th>Good For</th><th>Speed</th><th>Why</th><th></th></tr></thead><tbody id="mbody"></tbody></table></div></div>
+
+ <div class="card span8"><h2>PC Health Check</h2><div class="row" style="margin-bottom:8px"><button class="act" onclick="runDoctor(false)">Run Full Check</button><button class="act" onclick="runDoctor(true)">Quick Check</button><span class="sub" id="docsum"></span></div><div id="doc"></div></div>
+ <div class="card span4"><h2>Top Apps Using Memory</h2><div id="top" class="sub">loading…</div><h2 style="margin-top:14px">Memory Clean Log</h2><div id="ramlog" class="sub">no cleans logged yet</div></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);const fmtMiB=m=>m==null?'—':(m>=1024?(m/1024).toFixed(1)+' GB':m+' MiB');
-let LAST={models:[]};
+let LAST={models:[],best:null,hfCat:'llm',hfCens:''};
 async function api(path,opt){const r=await fetch(path,opt);const txt=await r.text();let d;try{d=JSON.parse(txt)}catch(e){d={raw:txt}}if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 function setText(id,t){$(id).textContent=t}
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const RATING_CLASS={'BEST PICK':'r-best','GREAT':'r-great','GOOD':'r-good','SLOW':'r-slow',"WON'T FIT":'r-wont'};
+function ratingPill(r){const t=r||'—';return `<span class="pill ${RATING_CLASS[t]||'p-cpu'}">${esc(t)}</span>`}
+function styleBadge(m){return m==='uncensored'?'<span class="pill s-unc">Uncensored</span>':'<span class="pill s-std">Standard</span>'}
+function scoreBar(raw,big){const s=Math.max(0,Math.min(100,Math.round(Number(raw)||0)));return big?`<div class="hero-score"><span class="bigscore">${s}<span class="sub" style="font-size:15px">/100 (${s}%)</span></span><span class="sbar"><i style="width:${s}%"></i></span></div>`:`<div class="score-wrap"><span><b>${s}</b><span class="sub">/100 (${s}%)</span></span><span class="sbar"><i style="width:${s}%"></i></span></div>`}
 async function loadStatus(){try{const s=await api('/api/status');$('ver').textContent='v'+s.version;const atl=$('atlLink');if(atl){atl.style.display=(s.atlas_available||s.atlas_path)?'':'none'}const h=s.hardware;
- $('hw').innerHTML=`<div class="big" style="font-size:16px">${h.gpu||'No GPU'}${h.vram_mb?' · '+(h.vram_mb/1024).toFixed(1)+' GB':''}</div>
- <div>${h.cpu||'?'} · ${h.threads} threads ${h.avx2===false?'· no AVX2':''}</div>
- <div class="sub">${h.os} · ${h.disk_kind||'?'} · ${h.disk_free_gb!=null?h.disk_free_gb+' GB free':''}${h.gpu_free_mb?' · GPU free '+(h.gpu_free_mb/1024).toFixed(1)+' GB':''}</div>`;
+ $('hw').innerHTML=`<div class="big" style="font-size:16px">${esc(h.gpu||'No dedicated Graphics Card')}${h.vram_mb?' · '+(h.vram_mb/1024).toFixed(1)+' GB VRAM':''}</div>
+ <div>${esc(h.cpu||'?')} · ${h.threads} threads ${h.avx2===false?'· no AVX2':''}</div>
+ <div class="sub">Disk Space: ${h.disk_free_gb!=null?h.disk_free_gb+' GB free':'?'} (${esc(h.disk_kind||'?')}) · ${esc(h.os)}${h.gpu_free_mb?' · GPU free '+(h.gpu_free_mb/1024).toFixed(1)+' GB':''}</div>`;
  const m=s.memory;const tot=m.total||1;const used=Math.max(0,m.in_use||0);const stby=m.standby||0;const free=m.free||0;
  $('mem').innerHTML=`<div class="big">${fmtMiB(m.avail)} <span class="sub">available of ${fmtMiB(m.total)}</span></div>
  <div class="bar" title="in use / standby / free"><i style="width:${Math.min(100,used/tot*100)}%;background:#e0604f"></i><i style="width:${Math.min(100,stby/tot*100)}%;background:#4f86c6"></i><i style="width:${Math.min(100,free/tot*100)}%;background:#39a26b"></i></div>
- <div class="sub">in use ${fmtMiB(used)} · ${m.platform==='windows'?'standby':'cache'} ${fmtMiB(stby)} · free ${fmtMiB(free)} · pool budget ${fmtMiB(s.ram_tools.usable_mib)}</div>`;
- $('top').innerHTML=(s.top_processes||[]).map(p=>`<div class="finding"><span style="flex:1">${p.name}${p.count>1?' ×'+p.count:''}</span><span class="mono">${fmtMiB(p.ws_mib)}</span></div>`).join('');
+ <div class="sub">In use ${fmtMiB(used)} · ${m.platform==='windows'?'Standby':'Cache'} ${fmtMiB(stby)} · Free ${fmtMiB(free)}</div>`;
+ $('top').innerHTML=(s.top_processes||[]).map(p=>`<div class="finding"><span style="flex:1">${esc(p.name)}${p.count>1?' ×'+p.count:''}</span><span class="mono">${fmtMiB(p.ws_mib)}</span></div>`).join('');
  const sv=s.server||{};const dot=$('srvdot');dot.className='dot '+(sv.running&&sv.healthy?'on':'off');
- setText('srvlabel',sv.running?(sv.healthy?('serving '+sv.model+' :'+sv.port):'starting / unhealthy pid '+sv.pid):'server: stopped');
- $('srvbox').innerHTML=sv.running?`<div class="big" style="font-size:15px">${sv.model||'?'}</div><div>${sv.placement} · ctx ${sv.ctx} · KV ${sv.kv}</div><div class="sub">${sv.url} · pid ${sv.pid} · up ${Math.round(sv.uptime_s)}s</div><div class="row" style="margin-top:6px"><a class="act" href="${sv.url}/" target="_blank" style="text-decoration:none">Open llama-server UI ↗</a></div>`:`<div>No managed server running.</div><div class="sub">Pick a model below and press Launch.</div>`;
+ setText('srvlabel',sv.running?(sv.healthy?('serving '+sv.model+' :'+sv.port):'starting / unhealthy pid '+sv.pid):'AI server: stopped');
+ $('srvbox').innerHTML=sv.running?`<div class="big" style="font-size:15px">${esc(sv.model||'?')}</div><div>${esc(sv.placement)} · ctx ${sv.ctx} · KV ${esc(sv.kv)}</div><div class="sub">${esc(sv.url)} · pid ${sv.pid} · up ${Math.round(sv.uptime_s)}s</div><div class="row" style="margin-top:6px"><a class="act" href="${esc(sv.url)}/" target="_blank" style="text-decoration:none">Open Chat UI ↗</a></div>`:`<div>No AI model running right now.</div><div class="sub">Click Launch Best Model above or Launch on any model below.</div>`;
  }catch(e){setText('srvlabel','dashboard API error: '+e.message)}}
-const RATING_CLASS={'BEST PICK':'r-best','GREAT':'r-great','GOOD':'r-good','SLOW':'r-slow',"WON'T FIT":'r-wont'};
-function ratingPill(r){const t=r||'—';return `<span class="pill ${RATING_CLASS[t]||'p-cpu'}">${t}</span>`}
-const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function scoreBar(raw){const s=Math.max(0,Math.min(100,Math.round(Number(raw)||0)));return `<div class="score-wrap"><span><b>${s}</b><span class="sub">/100 (${s}%)</span></span><span class="sbar"><i style="width:${s}%"></i></span></div>`}
-async function loadModels(){try{const ctx=$('ctxsel').value,kv=$('kvsel').value;const d=await api('/api/models?ctx='+ctx+'&kv='+kv);LAST.models=d.models;$('mcount').textContent=d.count+' models';renderModels()}catch(e){$('mbody').innerHTML='<tr><td colspan="9" class="fail">'+esc(e.message)+'</td></tr>'}}
-function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=[...LAST.models].filter(m=>!q||(m.name+' '+m.category+' '+(m.purpose_plain||'')+' '+(m.rating||'')+' '+m.folder+' '+(m.path||'')+' '+m.placement).toLowerCase().includes(q)).sort((a,b)=>(b.score||0)-(a.score||0));$('mbody').innerHTML=rows.map(m=>`<tr><td class="mono">${scoreBar(m.score)}</td><td>${ratingPill(m.rating)}</td><td><b>${esc(m.name)}</b><div class="sub">${esc(m.folder||'')}</div></td><td class="mono sub" style="max-width:260px;word-break:break-all">${esc(m.path||'')}</td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${esc(m.purpose_plain||m.category||'General Chat')}</td><td>${esc(m.speed_plain||m.speed_label||'—')}</td><td class="sub" style="max-width:300px">${esc(m.plain_reason||m.verdict||'')}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${m.path.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Launch</button>`:''}</td></tr>`).join('')}
-async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value;$('srvbox').innerHTML='<span class="warn">starting '+path.split(/[\\/]/).pop()+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+e.message+'</span>'}}
+function renderHero(){const rows=[...LAST.models].sort((a,b)=>(b.score||0)-(a.score||0));const compat=rows.filter(m=>['gpu','hybrid','mmap','cpu'].includes(m.placement));const best=compat[0]||rows[0]||null;LAST.best=best;const btn=$('heroLaunchBtn');
+ if(!best){btn.style.display='none';$('heroBody').innerHTML=`<div class="hero-name">No local AI models found on this PC yet</div><div class="sub">Click <b>Scan Full PC for Models</b> to search your drives, or pick a category below in the <b>Zero-Typing Hugging Face Finder</b> to download one.</div>`;return}
+ btn.style.display=['gpu','hybrid','mmap','cpu'].includes(best.placement)?'':'none';
+ $('heroBody').innerHTML=`<div class="hero-name">${esc(best.name)} <span class="sub" style="font-size:14px">(${best.size_gib.toFixed(1)} GB)</span> ${ratingPill(best.rating)}</div>${scoreBar(best.score,true)}<div class="sub">${esc(best.speed_plain||best.speed_label||'—')} · ${esc(best.purpose_plain||best.category||'General Chat')} · ${esc(best.plain_reason||best.verdict||'')}</div>`}
+function launchBestModel(){if(LAST.best&&LAST.best.path)srvStart(LAST.best.path)}
+async function scanFullPC(){const btn=$('scanBtn');const prev=btn.textContent;btn.disabled=true;btn.textContent='Scanning drives…';try{const r=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});btn.textContent=`Found ${r.count} model(s)`;await loadModels();setTimeout(()=>{btn.textContent=prev;btn.disabled=false},2500)}catch(e){alert('Scan failed: '+e.message);btn.textContent=prev;btn.disabled=false}}
+async function loadModels(){try{const ctx=$('ctxsel').value,kv=$('kvsel').value;const d=await api('/api/models?ctx='+ctx+'&kv='+kv);LAST.models=d.models;$('mcount').textContent=d.count+' models';renderHero();renderModels()}catch(e){$('mbody').innerHTML='<tr><td colspan="9" class="fail">'+esc(e.message)+'</td></tr>'}}
+function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=[...LAST.models].filter(m=>!q||(m.name+' '+m.category+' '+(m.purpose_plain||'')+' '+(m.rating||'')+' '+m.folder+' '+(m.path||'')+' '+m.placement).toLowerCase().includes(q)).sort((a,b)=>(b.score||0)-(a.score||0));$('mbody').innerHTML=rows.map(m=>`<tr><td class="mono">${scoreBar(m.score)}</td><td>${ratingPill(m.rating)}</td><td><b>${esc(m.name)}</b><div class="sub">${esc(m.folder||'')}</div></td><td class="mono sub" style="max-width:260px;word-break:break-all">${esc(m.path||'')}</td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${esc(m.purpose_plain||m.category||'General Chat')}</td><td>${esc(m.speed_plain||m.speed_label||'—')}</td><td class="sub" style="max-width:300px">${esc(m.plain_reason||m.verdict||'')}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${m.path.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Launch</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="sub">No local models found. Use Scan Full PC or Hugging Face Finder above.</td></tr>'}
+async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value;$('srvbox').innerHTML='<span class="warn">starting '+esc(path.split(/[\\/]/).pop())+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
 async function srvStop(){try{await api('/api/server/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setTimeout(loadStatus,400)}catch(e){alert(e.message)}}
-async function ramClean(dry){try{$('rammsg').textContent=dry?'previewing…':'cleaning…';const r=await api('/api/ram/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:dry})});const rep=r.report;const plan=rep.plan;
- if(dry){$('rammsg').textContent='Would trim '+(plan?plan.trim.length:0)+' processes (~'+(plan?plan.planned_mib:0)+' MiB). Nothing was changed.'}
- else{$('rammsg').textContent='Trimmed '+rep.trimmed.length+' processes · gain '+(rep.gain_mib>=0?'+':'')+rep.gain_mib+' MiB'+(rep.small?' · Windows reclaims memory on its own; the gain is small':'');loadStatus();loadRamLog()}}catch(e){$('rammsg').innerHTML='<span class="fail">'+e.message+'</span>'}}
-async function loadRamLog(){try{const r=await api('/api/ram');const l=r.last_clean;if(l&&l.length){const x=l[0];$('ramlog').innerHTML=`last: ${x.time} · ${x.mode}${x.dry_run?' (dry)':''} · gain ${x.gain_mib>=0?'+':''}${x.gain_mib} MiB (${x.avail_before_mib}→${x.avail_after_mib} MiB) · trimmed ${(x.trimmed||[]).length}`}else{$('ramlog').textContent='no cleans logged yet'}}catch(e){}}
-async function runDoctor(quick){$('doc').innerHTML='<span class="sub">running…</span>';try{const d=await api('/api/doctor?quick='+(quick?1:0));const c=d.counts;$('docsum').innerHTML=`<span class="fail">${c.fail} failed</span> · <span class="warn">${c.warn} warnings</span> · <span class="ok">${c.ok} ok</span> · ${c.info} info · ${Math.round(d.elapsed_ms)} ms`;
- $('doc').innerHTML=d.findings.map(f=>`<div class="finding"><span class="tag ${f.status==='ok'?'ok':f.status==='warn'?'warn':f.status==='fail'?'fail':''}">${f.status.toUpperCase()}</span><span><b>${f.title}</b>: ${f.detail}${f.fix?'<div class="sub">→ '+f.fix+'</div>':''}</span></div>`).join('')}catch(e){$('doc').innerHTML='<span class="fail">'+e.message+'</span>'}}
-const FIT_CLASS={ideal:'p-gpu',good:'p-hybrid',tight:'p-mmap',too_large:'p-unsupported'};
-async function searchHF(){const q=$('hfq').value.trim();const cat=$('hfcat').value;const compat=$('hfcompat').checked?1:0;if(!q&&!cat){$('hfmsg').textContent='Enter a search query or pick a category.';return}$('hfmsg').textContent='Searching Hugging Face…';$('hfbody').innerHTML='';try{const u='/api/hf/search?q='+encodeURIComponent(q)+'&category='+encodeURIComponent(cat)+'&compatible='+compat+'&sort=score&ctx='+$('ctxsel').value+'&kv='+$('kvsel').value;const d=await api(u);const dv=d.device||{};$('hfdev').textContent=dv.gpu?`(${dv.gpu} · ${dv.vram_gb} GB VRAM · ${dv.ram_gb} GB RAM)`:'';$('hfmsg').textContent=d.count+' model(s) found';const rows=[...(d.results||[])].sort((a,b)=>(b.score||0)-(a.score||0));$('hfbody').innerHTML=rows.map(r=>`<tr><td class="mono">${scoreBar(r.score)}</td><td>${ratingPill(r.rating)}</td><td><b>${esc(r.id)}</b><div class="sub">${esc(r.speed_plain||r.est_speed||'')} · ${(r.downloads||0).toLocaleString()} downloads</div></td><td class="mono">~${(r.est_size_gb||0).toFixed(1)} GB</td><td>${esc(r.purpose_plain||r.category||'General Chat')}</td><td class="sub" style="max-width:300px">${esc(r.plain_reason||r.verdict||'')}</td><td><button class="act" onclick="pullHF('${r.id.replace(/'/g,"\\'")}')">Download</button></td></tr>`).join('')||'<tr><td colspan="7" class="sub">No matching models.</td></tr>'}catch(e){$('hfmsg').innerHTML='<span class="fail">'+e.message+'</span>'}}
-async function pullHF(repo){$('hfmsg').innerHTML='<span class="warn">Downloading '+repo+'… check terminal/logs for progress.</span>';try{const r=await api('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:repo})});if(!r.ok)throw new Error(r.error||'pull failed');$('hfmsg').innerHTML='<span class="ok">Downloaded '+repo+' → '+r.dest+'</span>';loadModels()}catch(e){$('hfmsg').innerHTML='<span class="fail">'+e.message+'</span>'}}
+async function ramClean(dry){try{$('rammsg').textContent=dry?'previewing…':'freeing up memory…';const r=await api('/api/ram/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:dry})});const rep=r.report;const plan=rep.plan;
+ if(dry){$('rammsg').textContent='Would trim '+(plan?plan.trim.length:0)+' apps (~'+(plan?plan.planned_mib:0)+' MiB). Nothing was changed.'}
+ else{$('rammsg').textContent='Trimmed '+rep.trimmed.length+' apps · freed '+(rep.gain_mib>=0?'+':'')+rep.gain_mib+' MiB'+(rep.small?' · Windows manages memory automatically; gain is small':'');loadStatus();loadRamLog()}}catch(e){$('rammsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+async function loadRamLog(){try{const r=await api('/api/ram');const l=r.last_clean;if(l&&l.length){const x=l[0];$('ramlog').innerHTML=`last: ${esc(x.time)} · ${esc(x.mode)}${x.dry_run?' (dry)':''} · freed ${x.gain_mib>=0?'+':''}${x.gain_mib} MiB (${x.avail_before_mib}→${x.avail_after_mib} MiB) · trimmed ${(x.trimmed||[]).length}`}else{$('ramlog').textContent='no cleans logged yet'}}catch(e){}}
+async function runDoctor(quick){$('doc').innerHTML='<span class="sub">running PC health check…</span>';try{const d=await api('/api/doctor?quick='+(quick?1:0));const c=d.counts;$('docsum').innerHTML=`<span class="fail">${c.fail} failed</span> · <span class="warn">${c.warn} warnings</span> · <span class="ok">${c.ok} ok</span> · ${c.info} info · ${Math.round(d.elapsed_ms)} ms`;
+ $('doc').innerHTML=d.findings.map(f=>`<div class="finding"><span class="tag ${f.status==='ok'?'ok':f.status==='warn'?'warn':f.status==='fail'?'fail':''}">${esc(f.status.toUpperCase())}</span><span><b>${esc(f.title)}</b>: ${esc(f.detail)}${f.fix?'<div class="sub">→ '+esc(f.fix)+'</div>':''}</span></div>`).join('')}catch(e){$('doc').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+function pickHfCat(el){document.querySelectorAll('[data-hfcat]').forEach(b=>b.classList.remove('active'));el.classList.add('active');LAST.hfCat=el.getAttribute('data-hfcat')||'';searchHF()}
+function pickHfStyle(el){document.querySelectorAll('[data-hfcens]').forEach(b=>b.classList.remove('active'));el.classList.add('active');LAST.hfCens=el.getAttribute('data-hfcens')||'';searchHF()}
+async function searchHF(){const q=$('hfq').value.trim();const cat=LAST.hfCat;const cens=LAST.hfCens;const compat=$('hfcompat').checked?1:0;$('hfmsg').textContent='Searching Hugging Face…';$('hfbody').innerHTML='';try{const u='/api/hf/search?q='+encodeURIComponent(q)+'&category='+encodeURIComponent(cat)+'&censored='+encodeURIComponent(cens)+'&compatible='+compat+'&sort=score&ctx='+$('ctxsel').value+'&kv='+$('kvsel').value;const d=await api(u);const dv=d.device||{};$('hfdev').textContent=dv.gpu?`(${dv.gpu} · ${dv.vram_gb} GB VRAM · ${dv.ram_gb} GB RAM)`:'';$('hfmsg').textContent=d.count+' model(s) found';const rows=[...(d.results||[])].sort((a,b)=>(b.score||0)-(a.score||0));$('hfbody').innerHTML=rows.map(r=>`<tr><td class="mono">${scoreBar(r.score)}</td><td>${ratingPill(r.rating)}</td><td>${styleBadge(r.censored_mode)}</td><td><b>${esc(r.id)}</b><div class="sub">${esc(r.speed_plain||r.est_speed||'')} · ${(r.downloads||0).toLocaleString()} downloads</div></td><td class="mono">~${(r.est_size_gb||0).toFixed(1)} GB</td><td>${esc(r.purpose_plain||r.category||'General Chat')}</td><td class="sub" style="max-width:300px">${esc(r.plain_reason||r.verdict||'')}</td><td><button class="act" onclick="pullHF('${r.id.replace(/'/g,"\\'")}')">Download</button></td></tr>`).join('')||'<tr><td colspan="8" class="sub">No matching models. Try turning off Compatible only or picking Both styles.</td></tr>'}catch(e){$('hfmsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+async function pullHF(repo){$('hfmsg').innerHTML='<span class="warn">Downloading '+esc(repo)+'… check terminal/logs for progress.</span>';try{const r=await api('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:repo})});if(!r.ok)throw new Error(r.error||'pull failed');$('hfmsg').innerHTML='<span class="ok">Downloaded '+esc(repo)+' → '+esc(r.dest)+'</span>';loadModels()}catch(e){$('hfmsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
 function loadAll(){loadStatus();loadModels();loadRamLog()}
 loadAll();setInterval(loadStatus,4000);
 </script></body></html>"""
