@@ -66,6 +66,7 @@ def read_metadata(path: str | Path, max_kv: int = 100_000) -> dict:
         "general.architecture", "general.name", "general.basename", "general.size_label",
         "general.file_type", "general.parameter_count", "general.quantized_by",
         "general.description", "general.version", "general.organization",
+        "general.type",
         "tokenizer.ggml.model", "tokenizer.ggml.bos_token_id", "split.count",
         "split.no", "split.tensors.count",
     }
@@ -180,6 +181,7 @@ def read_metadata(path: str | Path, max_kv: int = 100_000) -> dict:
         "gguf_version": out.get("gguf_version"),
         "tensor_count": out.get("tensor_count"),
         "arch": arch,
+        "general_type": out.get("general.type", ""),
         "name": out.get("general.name") or out.get("general.basename") or "",
         "quantized_by": out.get("general.quantized_by", ""),
         "file_type": out.get("general.file_type"),
@@ -381,10 +383,66 @@ def classify(name: str, rel: str, meta: dict | None, kind: str, size_gib: float,
 
 _DRIVE_PRUNE_DIRS = frozenset({
     "windows", "$recycle.bin", "system volume information",
-    "program files", "program files (x86)", "programdata",
-    ".git", "node_modules", ".venv", "__pycache__", "site-packages",
+    "program files", "program files (x86)", "programdata", "appdata",
+    ".local", ".hermes", ".config", ".cache",
+    "checkpoints", "voices", "wakewords", "cutout-models",
+    ".git", "node_modules", ".venv", "venv", "__pycache__", "site-packages",
     "proc", "sys", "dev", "run",
 })
+
+_NON_MODEL_PATH_PARTS = frozenset({
+    ".local", ".hermes", ".config", ".cache", "appdata", "programdata",
+    "checkpoints", "hf_cache", "voices", "wakewords", "cutout-models",
+    "adapters", "loras", "site-packages", "node_modules", ".venv", "venv",
+    "__pycache__", ".git",
+})
+
+_ADAPTER_TOKENS = ("adapter_model", "adapter.gguf", "lora", "peft")
+
+_COMPANION_TOKENS = (
+    "mmproj", "projector", "imatrix", "tokenizer", "semantic_codec",
+    "w2v-bert", "realesr", "upscale", "cleanup-", "cutout", "wakeword",
+    "vae", "controlnet", "unet", "diffusion_pytorch_model",
+    "text_encoder", "clip_", "t5_", ".part", ".tmp",
+)
+
+
+def _is_non_model_file(path: Path, meta: dict | None = None, total_size: int | None = None) -> bool:
+    """Return True if *path* is an adapter, companion component, stub, or app-internal file."""
+    name_low = path.name.lower()
+    suffix = path.suffix.lower()
+
+    if suffix not in (".gguf", ".safetensors"):
+        return True
+    if any(tok in name_low for tok in _COMPANION_TOKENS):
+        return True
+
+    parent_parts_low = [p.lower() for p in path.parent.parts]
+    if any(p in _NON_MODEL_PATH_PARTS for p in parent_parts_low):
+        return True
+
+    parent_low = str(path.parent).lower()
+    if any(tok in name_low or tok in parent_low for tok in _ADAPTER_TOKENS):
+        return True
+
+    if meta:
+        gtype = str(meta.get("general_type") or meta.get("general.type") or "").lower()
+        arch = str(meta.get("arch") or "").lower()
+        if gtype == "adapter" or "adapter" in arch or "lora" in arch:
+            return True
+
+    try:
+        size_bytes = total_size if total_size is not None else path.stat().st_size
+    except OSError:
+        return True
+
+    if size_bytes <= 0:
+        return True
+
+    if suffix == ".safetensors" and size_bytes < 100 * MIB:
+        return True
+
+    return False
 
 
 def list_drives() -> list[Path]:
@@ -439,6 +497,11 @@ def _collect_models_from_files(
     # group split GGUF shards and skip HF blob duplicates (realpath dedupe)
     groups: dict[str, list[Path]] = {}
     for f in all_files:
+        # Defer safetensors size check until shards are summed; reject non-models early
+        if f.suffix.lower() != ".safetensors" and _is_non_model_file(f):
+            continue
+        if f.suffix.lower() == ".safetensors" and _is_non_model_file(f, total_size=100 * MIB):
+            continue
         try:
             real = os.path.realpath(f)
         except OSError:
@@ -495,6 +558,8 @@ def _collect_models_from_files(
                 meta = None
             except OSError:
                 meta = None
+        if _is_non_model_file(primary, meta=meta, total_size=total_size):
+            continue
         new_cache[ck] = meta
         if progress:
             progress(str(primary))
@@ -528,15 +593,18 @@ def _collect_models_from_files(
 
 
 def scan_models(roots: list[Path] | None = None, use_cache: bool = True, progress=None) -> list[ModelInfo]:
-    """Scan model roots for GGUF / safetensors / ONNX files and return ModelInfo entries."""
+    """Scan model roots for GGUF / safetensors files and return ModelInfo entries."""
     roots = roots or models_roots()
-    exts = {".gguf", ".safetensors", ".onnx"}
+    exts = {".gguf", ".safetensors"}
     all_files: list[Path] = []
     for root in roots:
         if not root.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", ".cache", "temp", ".no_exist", "blobs", "refs")]
+            dirnames[:] = [
+                d for d in dirnames
+                if d.lower() not in _DRIVE_PRUNE_DIRS and d not in ("temp", ".no_exist", "blobs", "refs")
+            ]
             for fn in filenames:
                 if Path(fn).suffix.lower() in exts:
                     all_files.append(Path(dirpath) / fn)
@@ -551,7 +619,7 @@ def scan_drives(
 ) -> tuple[list[ModelInfo], list[Path]]:
     """Safely walk mounted drives for model files and return (models, unique_parent_folders)."""
     target_drives = drives if drives is not None else list_drives()
-    exts = {".gguf", ".safetensors", ".onnx"}
+    exts = {".gguf", ".safetensors"}
     all_files: list[Path] = []
     dirs_scanned = 0
 

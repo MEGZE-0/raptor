@@ -459,6 +459,17 @@ def cmd_shell(args, cfg: Config) -> int:
             _out(paint(f"error: {e}", "red"))
 
 
+def _is_pruned_model_root(path_str: str) -> bool:
+    """Return True if a configured model_root lives under an app-internal/non-model path."""
+    norm = str(path_str).replace("\\", "/").lower()
+    parts = [p for p in Path(norm).parts if p and p != "/"]
+    if ".local" in parts:
+        idx = parts.index(".local")
+        if idx + 1 < len(parts) and parts[idx + 1] == "share":
+            return True
+    return any(p in (".hermes", "wakewords", "cutout-models", "checkpoints") for p in parts)
+
+
 def _discover_setup_paths(models_dir_arg: str | None, engine_dir_arg: str | None, cfg: Config) -> tuple[list[str], str]:
     """Discover model_roots and engine_dir from args, cwd/parents, or existing config."""
     from . import engines as eng
@@ -498,6 +509,8 @@ def _discover_setup_paths(models_dir_arg: str | None, engine_dir_arg: str | None
                 break
 
     for existing in (cfg.get("model_roots") or []):
+        if _is_pruned_model_root(str(existing)):
+            continue
         p = Path(str(existing)).expanduser()
         if p.is_dir():
             _add_root(p)
@@ -569,7 +582,12 @@ def cmd_setup(args, cfg: Config) -> int:
 
     if save_confirmed:
         if discovered_roots:
-            cfg.data["model_roots"] = discovered_roots
+            cfg.data["model_roots"] = [r for r in discovered_roots if not _is_pruned_model_root(r)]
+        elif cfg.data.get("model_roots"):
+            cfg.data["model_roots"] = [
+                str(r) for r in (cfg.data.get("model_roots") or [])
+                if str(r).strip() and not _is_pruned_model_root(str(r))
+            ]
         if discovered_engine:
             cfg.data["engine_dir"] = discovered_engine
         cfg.save()
@@ -743,17 +761,21 @@ def cmd_home(args, cfg: Config) -> int:
 
 def _save_discovered_roots(cfg: Config, folders: list[Path]) -> list[str]:
     """Merge discovered model parent folders into config.json model_roots and save."""
-    existing = [str(x) for x in (cfg.data.get("model_roots") or []) if str(x).strip()]
+    raw_existing = [str(x) for x in (cfg.data.get("model_roots") or []) if str(x).strip()]
+    existing = [x for x in raw_existing if not _is_pruned_model_root(x)]
+    pruned = len(existing) != len(raw_existing)
     seen = {os.path.normcase(os.path.abspath(x)) for x in existing}
     added: list[str] = []
     for f in folders:
         s = str(f)
+        if _is_pruned_model_root(s):
+            continue
         norm = os.path.normcase(os.path.abspath(s))
         if norm not in seen:
             seen.add(norm)
             existing.append(s)
             added.append(s)
-    if added:
+    if added or pruned:
         cfg.data["model_roots"] = existing
         cfg.save()
     return added

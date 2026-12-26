@@ -4,6 +4,22 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.9.0 — 2026-12-26
+
+Full Windows/Linux Setup Integration & Strict Runnable Model Filtering.
+
+### Added
+
+- **Full Windows Setup & Discoverable Shortcuts** (`packaging/setup_win.py`, `raptor/app.py`):
+  - `RAPTOR-Setup.exe` creates Desktop, `Start Menu\Programs\RAPTOR.lnk`, and `Start Menu\Programs\RAPTOR\RAPTOR.lnk` (`raptor app`, `WindowStyle = 7`), writes `uninstall.ps1`, registers RAPTOR in Windows Add/Remove Programs (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RAPTOR`), and supports `--uninstall`.
+  - Launching `raptor-windows-x64.exe` directly on Windows automatically installs a copy to `%LOCALAPPDATA%\Programs\raptor\raptor.exe` and creates Start Menu & Desktop shortcuts on first run (`ensure_windows_shortcuts()`).
+
+### Fixed
+
+- **Strict Runnable Model Filtering** (`raptor/gguf.py`, `raptor/cli.py`):
+  - Excludes `.onnx` files, LoRA/PEFT adapters (`adapter_model*`, `adapter.gguf`, `lora*`, `peft*`, `general.type == "adapter"`), `0`-byte stubs, `< 100 MB` `.safetensors`, and companion/non-LLM components (`mmproj`, `semantic_codec`, `w2v-bert`, `realesr`, `upscale`, `cleanup-`, `cutout`, `wakeword`, `vae`, `controlnet`, `unet`, `diffusion_pytorch_model`, `text_encoder`, `tokenizer`).
+  - Prunes app-internal directories (`.local`, `.hermes`, `.config`, `.cache`, `appdata`, `programdata`, `checkpoints`, `voices`, `wakewords`, `cutout-models`, `site-packages`, `node_modules`, `.venv`) during drive scans and `raptor setup --yes`.
+
 ## 2.8.0 — 2026-12-26
 
 Native Windows/Linux App Installers, Real-Time Streaming Chat, Command Palette & Zero-Idle-CPU Performance.

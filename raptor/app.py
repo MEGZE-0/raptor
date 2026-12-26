@@ -68,6 +68,71 @@ def _is_healthy(host: str, port: int, timeout: float = 0.8) -> bool:
         return False
 
 
+def _ps_quote(value: str | Path) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def ensure_windows_shortcuts() -> bool:
+    """Best-effort, non-blocking Windows shortcut & local-exe setup on first launch.
+
+    When a frozen Windows binary (e.g. ``raptor-windows-x64.exe``) is launched
+    directly without running ``RAPTOR-Setup.exe``, copy it to
+    ``%LOCALAPPDATA%\\Programs\\raptor\\raptor.exe`` if missing and create
+    Desktop and Start Menu shortcuts pointing to ``raptor.exe app``.
+    """
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return False
+    try:
+        user_profile = Path(os.environ.get("USERPROFILE") or Path.home())
+        app_data = Path(os.environ.get("APPDATA") or (user_profile / "AppData" / "Roaming"))
+        programs_dir = app_data / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        start_menu_lnk = programs_dir / "RAPTOR.lnk"
+        if start_menu_lnk.exists():
+            return False
+
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (user_profile / "AppData" / "Local"))
+        dest_dir = local_app / "Programs" / "raptor"
+        target = dest_dir / "raptor.exe"
+        current_exe = Path(sys.executable)
+        if not target.exists() and current_exe.is_file():
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(current_exe, target)
+
+        shortcut_target = target if target.exists() else current_exe
+        shortcut_paths = [
+            user_profile / "Desktop" / "RAPTOR.lnk",
+            start_menu_lnk,
+            programs_dir / "RAPTOR" / "RAPTOR.lnk",
+        ]
+        ps_paths = ", ".join(_ps_quote(p) for p in shortcut_paths)
+        ps = (
+            f"$t = {_ps_quote(shortcut_target)}; "
+            "$w = New-Object -ComObject WScript.Shell; "
+            f"foreach ($p in @({ps_paths})) {{ "
+            "  $parent = Split-Path -Parent $p; "
+            "  if ($parent -and -not (Test-Path -LiteralPath $parent)) { "
+            "    New-Item -ItemType Directory -Force -Path $parent | Out-Null "
+            "  }; "
+            "  $s = $w.CreateShortcut($p); "
+            "  $s.TargetPath = $t; "
+            "  $s.Arguments = 'app'; "
+            "  $s.WindowStyle = 7; "
+            "  $s.WorkingDirectory = $env:USERPROFILE; "
+            "  $s.Description = 'RAPTOR - Local AI Cockpit'; "
+            "  $s.IconLocation = \"$t,0\"; "
+            "  $s.Save() "
+            "}"
+        )
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def launch_app(
     port: int = 8095,
     host: str = "127.0.0.1",
@@ -76,6 +141,7 @@ def launch_app(
     shutdown_event: threading.Event | None = None,
 ) -> int:
     """Launch the RAPTOR Desktop App (in-process server + standalone --app browser window)."""
+    ensure_windows_shortcuts()
     port = int(port or (cfg.get("dashboard_port") if cfg is not None else None) or 8095)
     host = host or "127.0.0.1"
     url = f"http://{host}:{port}/console"
