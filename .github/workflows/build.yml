@@ -82,7 +82,7 @@ jobs:
           RAPTOR_BIN=dist/raptor RAPTOR_OUT=dist/packages bash packaging/linux/build-packages.sh
           ls -lh dist/packages
           if command -v dpkg-deb >/dev/null 2>&1; then
-            for f in dist/packages/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f" | head -20; done
+            for f in dist/packages/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f"; done
           fi
       - name: Upload artifact
         uses: actions/upload-artifact@v4
