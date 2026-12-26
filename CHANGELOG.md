@@ -4,6 +4,18 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.10.0 — 2026-12-26
+
+Live Internet Tools by Default & Web-Grounded Self-Learning.
+
+### Added
+
+- **Live Internet Search & Default `smart` Tools in Chat** (`raptor/tools.py`, `raptor/run.py`, `raptor/dashboard.py`, `raptor/ui.py`):
+  - Added `web_search(query)` (DuckDuckGo HTML + Instant Answer JSON fallback, stdlib-only) and the `"smart"` profile (`read_file`, `list_dir`, `search_files`, `system_info`, `web_search`, `web_fetch`) with `allow_net=True` enabled automatically.
+  - `Chat & Agent` defaults to `Tools: smart (Files + Web)`, injects learned playbook rules (`learn.system_for()`), logs every turn (`learn.finish_task()`), and renders `tool_trace` pills above assistant replies.
+- **Web-Grounded Self-Learning** (`raptor/learn.py`, `raptor/dashboard.py`, `raptor/ui.py`, `raptor/cli.py`):
+  - Added `learn.research_and_learn(topic)`, `POST /api/learn/research`, `raptor learn research <topic>`, and the **"Learn from Internet (2026 Web Research)"** control in `Self-Learning` to distill fresh 2026 web facts into `web-fact` playbook rules and training journal rows (`tasks.jsonl`).
+
 ## 2.9.0 — 2026-12-26
 
 Full Windows/Linux Setup Integration & Strict Runnable Model Filtering.

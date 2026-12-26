@@ -341,20 +341,40 @@ def _accumulate_usage(acc: dict[str, int], cur: dict[str, Any] | None) -> dict[s
 
 
 def run_tool_loop(url: str, payload: dict[str, Any], *, api_key: str | None = None,
-                  timeout: float = 60.0, tools_profile: str = "safe",
+                  timeout: float = 60.0, tools_profile: str = "smart",
                   allow_exec: bool = False, allow_net: bool = False,
                   max_steps: int = 8, workspace: str | Path | None = None,
-                  cfg: Any = None) -> dict[str, Any]:
+                  cfg: Any = None, system_prompt: str = "") -> dict[str, Any]:
     """Run an agentic tool-calling loop against an OpenAI-compatible /v1/chat/completions server."""
     from . import tools as raptor_tools
 
+    eff_profile = (tools_profile or "").strip().lower()
+    eff_allow_net = bool(allow_net) or (eff_profile in ("smart", "web", "all"))
     schema = raptor_tools.tools_schema(tools_profile, cfg=cfg)
     ctx = raptor_tools.ToolContext(
         workspace=Path(workspace) if workspace else Path.cwd(),
         allow_exec=allow_exec,
-        allow_net=allow_net,
+        allow_net=eff_allow_net,
     )
     messages: list[dict[str, Any]] = list(payload.get("messages") or [])
+    tool_guide = ""
+    if schema:
+        tool_names = ", ".join(t["function"]["name"] for t in schema)
+        tool_guide = (
+            f"You have access to tools: {tool_names}. "
+            "Use tools whenever you need live web information, file contents, or system facts; "
+            "call a tool rather than guessing, and base your final answer on the tool results."
+        )
+    sys_parts = [p.strip() for p in (system_prompt, tool_guide) if p and p.strip()]
+    combined_sys = "\n\n".join(sys_parts)
+    if combined_sys:
+        if messages and messages[0].get("role") == "system":
+            existing = str(messages[0].get("content") or "").strip()
+            merged = f"{combined_sys}\n\n{existing}".strip() if existing else combined_sys
+            messages[0] = {**messages[0], "content": merged}
+        else:
+            messages.insert(0, {"role": "system", "content": combined_sys})
+
     base_payload = dict(payload)
     if schema:
         base_payload["tools"] = schema

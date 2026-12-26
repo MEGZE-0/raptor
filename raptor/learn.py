@@ -1079,6 +1079,251 @@ def reflect_mistakes(post_fn: Any = None, limit: int = 30) -> dict[str, Any]:
     return {"ok": True, "checked": checked, "lessons_added": added_count, "lessons": added_lessons}
 
 
+# ---------------------------------------------------------------- live web research & learning
+
+def _parse_web_lessons(text: str) -> list[dict[str, Any]]:
+    """Parse 1-3 web-fact lessons from a model JSON response."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    cands: list[str] = []
+    m = re.search(r"```(?:json)?\s*(.*?)```", raw, re.S | re.I)
+    if m:
+        cands.append(m.group(1).strip())
+    cands.append(raw)
+    for rx in (r"\{.*\}", r"\[.*\]"):
+        m2 = re.search(rx, raw, re.S)
+        if m2:
+            cands.append(m2.group(0))
+    obj: Any = None
+    for c in cands:
+        try:
+            obj = json.loads(c)
+            break
+        except ValueError:
+            continue
+    items: list[Any] = []
+    if isinstance(obj, dict):
+        if isinstance(obj.get("lessons"), list):
+            items = obj["lessons"]
+        elif "lesson" in obj:
+            items = [obj]
+    elif isinstance(obj, list):
+        items = obj
+    out: list[dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        lesson = re.sub(r"\s+", " ", str(it.get("lesson") or "").strip()).strip("\"'` ")
+        if len(lesson) < 8 or lesson.startswith("{") or lesson.startswith("["):
+            continue
+        nm = str(it.get("name") or "").strip()
+        try:
+            conf = float(it.get("confidence", 0.8))
+        except (TypeError, ValueError):
+            conf = 0.8
+        raw_tags = it.get("tags") if isinstance(it.get("tags"), list) else []
+        tags = list(dict.fromkeys(["web-fact"] + [slug_name(t, 24) for t in raw_tags if str(t).strip()]))[:5]
+        out.append({
+            "name": slug_name(nm, 32) if nm else slug_name(f"web-{_auto_name(lesson)}", 32),
+            "lesson": lesson[:MAX_INSTRUCTION],
+            "tags": tags,
+            "confidence": round(max(0.5, min(1.0, conf)), 2),
+        })
+        if len(out) >= 3:
+            break
+    return out
+
+
+def _synthesize_web_lessons(topic: str, sources: list[dict[str, str]],
+                            post_fn: Any = None) -> list[dict[str, Any]]:
+    """Distill 1-3 concise, factual web-fact playbook rules from search results."""
+    if post_fn is not None:
+        try:
+            from .run import build_payload
+            sys_msg = (
+                "You distill up-to-date web search results into 1 to 3 concise, factual playbook rules. "
+                'Reply with strict JSON only, no prose: {"lessons": [{"name": "short-kebab-name", '
+                '"lesson": "one concise factual rule (max 240 chars)", "confidence": 0.8}]}.'
+            )
+            lines = []
+            for s in sources[:4]:
+                lines.append(f"- {s['title']} ({s['url']}): {s['snippet'][:260]}")
+            usr_msg = f"Topic: {topic}\n\nWeb results:\n" + "\n".join(lines)
+            payload = build_payload(
+                messages=[{"role": "system", "content": sys_msg}, {"role": "user", "content": usr_msg}],
+                max_tokens=320, temperature=0.2, think=False,
+            )
+            res = post_fn(payload)
+            content = str(res.get("content") or res.get("reasoning") or "") if isinstance(res, dict) else str(res or "")
+            parsed = _parse_web_lessons(content)
+            if parsed:
+                return parsed
+        except Exception:  # noqa: BLE001
+            pass
+
+    out: list[dict[str, Any]] = []
+    used_names: set[str] = set()
+    t_keys = _topic_keys(topic)[:2]
+    for idx, src in enumerate(sources[:3], 1):
+        title = src.get("title") or ""
+        snippet = src.get("snippet") or ""
+        if title and snippet:
+            fact = f"{title}: {snippet}"
+        else:
+            fact = snippet or title
+        if not fact or len(fact) < 6:
+            continue
+        if t_keys and not any(k in fact.lower() for k in t_keys):
+            instr = f"{topic}: {fact}"
+        else:
+            instr = fact
+        instr = re.sub(r"\s+", " ", instr).strip()
+        if len(instr) > MAX_INSTRUCTION:
+            instr = instr[: MAX_INSTRUCTION - 1].rsplit(" ", 1)[0].rstrip(".,;:") + "…"
+        base_name = slug_name(f"web-{topic[:14]}-{idx}", 32)
+        nm = base_name
+        if nm in used_names:
+            nm = slug_name(f"{base_name[:28]}-{idx}", 32)
+        used_names.add(nm)
+        out.append({
+            "name": nm,
+            "lesson": instr,
+            "tags": ["web-fact"],
+            "confidence": 0.8,
+        })
+    return out
+
+
+def research_and_learn(topic: str, post_fn: Any = None, max_results: int = 4) -> dict[str, Any]:
+    """Search the live web for `topic`, distill 1-3 `web-fact` playbook rules, and log to tasks.jsonl."""
+    topic_str = str(topic or "").strip()
+    if not topic_str:
+        return {"ok": False, "topic": "", "error": "topic is required",
+                "sources": [], "lessons_added": 0, "lessons": []}
+
+    from . import tools
+    search_fn = getattr(tools, "web_search", None)
+    if not callable(search_fn):
+        return {"ok": False, "topic": topic_str, "error": "tools.web_search is not available",
+                "sources": [], "lessons_added": 0, "lessons": []}
+
+    try:
+        search_res = search_fn(topic_str, max_results=max_results)
+    except Exception as ex:  # noqa: BLE001
+        return {"ok": False, "topic": topic_str, "error": f"web_search error: {ex}",
+                "sources": [], "lessons_added": 0, "lessons": []}
+
+    if not isinstance(search_res, dict) or not search_res.get("ok"):
+        err = (str(search_res.get("error") or "web_search failed")
+               if isinstance(search_res, dict) else "web_search failed")
+        return {"ok": False, "topic": topic_str, "error": err,
+                "sources": [], "lessons_added": 0, "lessons": []}
+
+    raw_results = [r for r in (search_res.get("results") or []) if isinstance(r, dict)]
+    sources = [
+        {
+            "title": re.sub(r"\s+", " ", str(r.get("title") or "").strip()),
+            "url": str(r.get("url") or "").strip(),
+            "snippet": re.sub(r"\s+", " ", str(r.get("snippet") or "").strip()),
+        }
+        for r in raw_results
+        if str(r.get("title") or "").strip() or str(r.get("snippet") or "").strip()
+    ]
+    if not sources:
+        return {"ok": False, "topic": topic_str, "error": "no web results found",
+                "sources": [], "lessons_added": 0, "lessons": []}
+
+    cands = _synthesize_web_lessons(topic_str, sources, post_fn=post_fn)
+    pb = load_playbook()
+    cur_pb = pb
+    lessons_out: list[dict[str, Any]] = []
+    added_count = 0
+    reinforced_count = 0
+    for cand in cands[:3]:
+        tags = list(dict.fromkeys(["web-fact"] + list(cand.get("tags") or [])))[:5]
+        pb2, ch = add_skill(
+            cur_pb,
+            name=cand.get("name"),
+            instruction=cand["lesson"],
+            tags=tags,
+            confidence=float(cand.get("confidence", 0.8)),
+            source=f"web:{topic_str[:60]}",
+            reason=None,
+            commit_now=False,
+        )
+        if ch is not None:
+            cur_pb = pb2
+            sk = ch["skill"]
+            if ch.get("action") == "added":
+                added_count += 1
+            else:
+                reinforced_count += 1
+            lessons_out.append({
+                "id": sk["id"],
+                "name": sk["name"],
+                "instruction": sk["instruction"],
+                "tags": sk["tags"],
+                "confidence": sk["confidence"],
+                "action": ch["action"],
+            })
+
+    if added_count > 0:
+        pb_after = commit(
+            pb,
+            cur_pb["skills"],
+            reason=f"research: {topic_str[:60]} ({added_count} web-fact)",
+            prev=int(pb.get("version") or 0),
+            based_on=int(pb.get("version") or 0),
+        )
+    elif reinforced_count > 0:
+        cur_pb["updated"] = time.time()
+        _persist(cur_pb)
+        pb_after = cur_pb
+    else:
+        pb_after = pb
+
+    at = time.time()
+    grounded_prompt = topic_str if "?" in topic_str else f"Summarize current facts about {topic_str}."
+    bullet_facts = "\n".join(f"- {l['instruction']}" for l in lessons_out) if lessons_out else "\n".join(
+        f"- {s['title']}: {s['snippet']}" for s in sources[:3]
+    )
+    src_lines = "\n".join(
+        f"- {s['title']} ({s['url']})" if s.get("url") else f"- {s['title']}"
+        for s in sources[:4]
+    )
+    grounded_output = f"Current web research on {topic_str}:\n\n{bullet_facts}\n\nSources:\n{src_lines}"
+    q = score_answer(grounded_output, grounded_prompt)
+    tid = "t-" + datetime.fromtimestamp(at).strftime("%Y%m%d-%H%M%S") + "-" + \
+        hashlib.sha1(f"{at}|{topic_str}".encode("utf-8", "replace")).hexdigest()[:6]
+    rec: dict[str, Any] = {
+        "id": tid,
+        "at": at,
+        "model": "web-research",
+        "model_id": "web_search",
+        "prompt": grounded_prompt[:4000],
+        "output": grounded_output[:8000],
+        "quality": q,
+        "source": "web_research",
+        "topic": topic_str,
+        "sources": sources,
+        "playbook_version": int(pb.get("version") or 0),
+        "playbook_version_after": int(pb_after.get("version") or 0),
+        "lessons": lessons_out,
+    }
+    append_task(rec)
+
+    return {
+        "ok": True,
+        "topic": topic_str,
+        "sources": sources,
+        "lessons_added": added_count,
+        "lessons": lessons_out,
+        "version": int(pb_after.get("version") or 0),
+        "task_id": tid,
+    }
+
+
 # ---------------------------------------------------------------- finish a task
 
 def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = "",
@@ -1126,6 +1371,22 @@ def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = ""
     change: dict[str, Any] | None = None
     lesson_out: dict[str, Any] | None = None
     new_pb = pb  # never mutate the pre-change playbook in place: it is the history snapshot
+    if lesson is None:
+        if isinstance(verify, dict) and verify.get("ok") is False:
+            err_msg = str(verify.get("error") or verify.get("reason") or "verification failed")
+            lesson = _mistake_lesson(prompt, err_msg, str(verify.get("corrected_output") or ""))
+            lesson_source = lesson_source or "verify"
+        elif not (isinstance(verify, dict) and verify.get("repaired")) and float(q.get("score") or 0) < 70:
+            cand = heuristic_lesson(q)
+            if cand is None:
+                cand = {
+                    "lesson": "Give a complete, well-structured answer with key details addressing the question.",
+                    "name": "add-substance",
+                    "tags": ["auto"],
+                    "confidence": 0.5,
+                }
+            lesson = cand
+            lesson_source = lesson_source or "heuristic"
     if isinstance(lesson, dict) and str(lesson.get("lesson") or "").strip():
         try:
             cand = {"name": lesson.get("name"), "instruction": lesson["lesson"],
@@ -1178,8 +1439,12 @@ def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = ""
         err_msg = str(verify.get("error") or verify.get("reason") or
                       ("verification failed" if verify.get("ok") is False else "repaired output"))
         corr_out = text if verify.get("repaired") else str(verify.get("corrected_output") or "")
-        record_mistake(prompt=prompt, initial_output=init_out, error=err_msg,
-                       corrected_output=corr_out, model=model)
+        m_res = record_mistake(prompt=prompt, initial_output=init_out, error=err_msg,
+                               corrected_output=corr_out, model=model)
+        if lesson_out is None and isinstance(m_res, dict) and m_res.get("lesson"):
+            lesson_out = m_res["lesson"]
+            pb = load_playbook()
+            version_after = int(pb.get("version") or version_after)
 
     return {
         "enabled": True, "task": rec, "quality": q, "lesson": lesson_out, "change": change,

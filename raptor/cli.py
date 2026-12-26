@@ -2718,6 +2718,24 @@ def cmd_learn(args, cfg: Config) -> int:
         else:
             _out(lrn.train_text(out) if "merged" in out else str(out))
         return 0
+    if action == "research":
+        words = [str(x) for x in ([args.arg] + list(args.rest or [])) if x not in (None, "")]
+        topic = " ".join(words).strip()
+        if not topic:
+            _out(paint("usage: raptor learn research <topic>", "yellow"))
+            return 2
+        res = lrn.research_and_learn(topic)
+        if args.json:
+            _jprint(res)
+        elif not res.get("ok"):
+            _out(paint(str(res.get("error") or "web research failed"), "red"))
+        else:
+            _out(paint(f"Researched '{topic}': learned {res.get('lessons_added', 0)} rule(s) from {len(res.get('sources') or [])} source(s).", "green"))
+            for les in (res.get("lessons") or []):
+                name = les.get("name") or les.get("id") or "rule"
+                instr = les.get("instruction") or ""
+                _out(f"  - [{name}] {instr}")
+        return 0 if res.get("ok") else 1
     _out(paint(f"unknown learn action: {action}", "red"))
     return 2
 
@@ -3272,7 +3290,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert, dataset export", cmd_learn)
     p.add_argument("action", nargs="?", default="status",
                    choices=["status", "explain", "history", "log", "show", "diff", "skills", "teach", "forget",
-                            "undo", "revert", "reset", "train", "export", "enable", "disable", "reflect", "mistakes"])
+                            "undo", "revert", "reset", "train", "export", "enable", "disable", "reflect", "mistakes", "research"])
     p.add_argument("arg", nargs="?", help="version / skill / first words of a lesson (action dependent)")
     p.add_argument("rest", nargs="*", help="extra words for `teach` / `forget` / `diff TO`")
     p.add_argument("--json", action="store_true")

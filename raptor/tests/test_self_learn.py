@@ -230,3 +230,118 @@ def test_auto_train_dry_run_model_resolution(home, tmp_path):
     res_pull = ft.auto_train({}, dry_run=True)
     assert res_pull["ok"] is True
     assert res_pull["model"] == "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF"
+
+
+def test_research_and_learn_deterministic_and_post_fn(home, tmp_path, monkeypatch):
+    from raptor import tools
+
+    fake_results = [
+        {
+            "title": "Python 3.14 Release Notes (2026)",
+            "url": "https://docs.python.org/3.14/whatsnew/",
+            "snippet": "Python 3.14 introduces free-threaded improvements and faster JIT specialization.",
+        },
+        {
+            "title": "PEP 750 Template Strings",
+            "url": "https://peps.python.org/pep-0750/",
+            "snippet": "Template strings (t-strings) provide safe, structured string interpolation.",
+        },
+    ]
+
+    calls = []
+
+    def fake_web_search(query, max_results=5):
+        calls.append((query, max_results))
+        return {"ok": True, "query": query, "results": fake_results[:max_results]}
+
+    monkeypatch.setattr(tools, "web_search", fake_web_search, raising=False)
+
+    # 1. Deterministic distillation
+    res = learn.research_and_learn("Python 3.14 features", max_results=4)
+    assert res["ok"] is True
+    assert res["topic"] == "Python 3.14 features"
+    assert len(res["sources"]) == 2
+    assert 1 <= res["lessons_added"] <= 3
+    assert all("web-fact" in l["tags"] for l in res["lessons"])
+    assert calls == [("Python 3.14 features", 4)]
+
+    pb = learn.load_playbook()
+    assert pb["version"] == 1
+    assert len(pb["skills"]) == res["lessons_added"]
+    assert all("web-fact" in sk["tags"] for sk in pb["skills"])
+
+    tasks = learn.load_tasks()
+    assert len(tasks) == 1
+    assert tasks[0]["source"] == "web_research"
+    assert tasks[0]["quality"]["score"] >= 50.0
+
+    # Grounded entry in tasks.jsonl is exportable for fine-tuning
+    out_dir = tmp_path / "web_ds"
+    ds = ft.export_dataset(out=out_dir, fmt="sft", val_fraction=0.0)
+    assert ds["ok"] is True
+    sft_rows = [json.loads(ln) for ln in (out_dir / "sft_train.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(sft_rows) == 1
+    assert "Python 3.14" in sft_rows[0]["messages"][1]["content"]
+
+    # 2. With post_fn synthesis
+    post_calls = []
+
+    def fake_post(payload):
+        post_calls.append(payload)
+        return {
+            "content": json.dumps({
+                "lessons": [
+                    {
+                        "name": "py314-t-strings",
+                        "lesson": "Use Python 3.14 template strings (t-strings) for safe structured interpolation.",
+                        "confidence": 0.9,
+                    }
+                ]
+            })
+        }
+
+    res2 = learn.research_and_learn("Python 3.14 t-strings", post_fn=fake_post, max_results=2)
+    assert res2["ok"] is True
+    assert len(post_calls) == 1
+    assert res2["lessons_added"] == 1
+    assert res2["lessons"][0]["name"] == "py314-t-strings"
+    assert "web-fact" in res2["lessons"][0]["tags"]
+    assert learn.load_playbook()["version"] == 2
+    assert len(learn.load_tasks()) == 2
+
+
+def test_research_and_learn_errors(home, monkeypatch):
+    from raptor import tools
+
+    assert learn.research_and_learn("   ")["ok"] is False
+
+    monkeypatch.setattr(
+        tools, "web_search",
+        lambda q, max_results=5: {"ok": False, "error": "network unavailable"},
+        raising=False,
+    )
+    res = learn.research_and_learn("latest AI news")
+    assert res["ok"] is False
+    assert "network unavailable" in res["error"]
+
+
+def test_finish_task_short_chat_and_verify_fail(home):
+    # Short answer for a detailed prompt scores < 70 and auto-extracts a lesson
+    res_short = learn.finish_task(
+        "Explain how Raft consensus leader election works in distributed systems",
+        "Nodes vote for a leader.",
+    )
+    assert res_short["quality"]["score"] < 70
+    assert res_short["lesson"] is not None
+    assert res_short["task"]["reflection"] == "lesson"
+    assert learn.load_playbook()["version"] == 1
+
+    # Failed verify without repair extracts an anti-bug lesson and logs mistake
+    res_fail = learn.finish_task(
+        "Write a valid JSON object for config",
+        "{bad json}",
+        verify={"ok": False, "error": "JSONDecodeError: Expecting property name"},
+    )
+    assert res_fail["lesson"] is not None
+    assert "anti-bug" in learn.load_playbook()["skills"][-1]["tags"]
+    assert len(learn.list_mistakes()) == 1

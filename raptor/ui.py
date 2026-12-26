@@ -351,10 +351,11 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
             <div class="ctrl-grp">
               <label class="ctrl-lbl" for="chatTools">Tools</label>
               <select id="chatTools" class="sel" aria-label="Tools profile">
-                <option value="off">off</option>
-                <option value="safe">safe</option>
+                <option value="smart" selected>smart (Files + Web)</option>
                 <option value="dev">dev</option>
                 <option value="web">web</option>
+                <option value="safe">safe</option>
+                <option value="off">off</option>
               </select>
             </div>
             <span id="chatPerfPill" class="pill ember num">0.0 tok/s · VRAM —</span>
@@ -525,6 +526,10 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
               <button id="autoTrainDryBtn" class="btn" type="button">Dry-Run Fine-Tune</button>
               <button id="autoTrainBtn" class="btn mint" type="button">Auto Fine-Tune</button>
             </div>
+          </div>
+          <div class="chips" style="margin-bottom:10px;gap:8px">
+            <input id="researchTopic" class="inp" type="text" placeholder="Learn from Internet (2026 Web Research) — e.g. Python 3.13, llama.cpp Q4_K_M..." style="flex:1;min-width:220px" aria-label="Learn from Internet (2026 Web Research)">
+            <button id="researchBtn" class="btn primary" type="button">Learn from Internet (2026 Web Research)</button>
           </div>
           <div id="learnMsg" class="muted" style="font-size:12.5px"></div>
         </div>
@@ -1004,8 +1009,16 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
             <button class="btn sm primary" type="button" data-chat-act="save-teach" data-idx="${i}">Save Lesson</button>
           </div>
         </div>` : ''}` : '';
+      const traceHtml = (m.role === 'assistant' && Array.isArray(m.tool_trace) && m.tool_trace.length)
+        ? `<div class="chips" style="margin:6px 0 2px">${m.tool_trace.map(t => {
+            const name = esc(t.name || t.tool || 'tool');
+            const ok = t.ok !== false;
+            return `<span class="pill ${ok ? 'sky' : 'fail'}" style="font-size:11px;padding:2px 8px">${name}</span>`;
+          }).join('')}</div>`
+        : '';
       return `<div class="msg ${esc(m.role)}">
         <div class="msg-hd"><span class="msg-role">${esc(m.role)}</span><span class="dim">${esc(m.meta || '')}</span></div>
+        ${traceHtml}
         <div class="msg-body">${renderMd(m.content)}</div>
         ${actions}
       </div>`;
@@ -1164,6 +1177,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
         sendBtn.disabled = false; sendBtn.textContent = 'Send';
         renderChat();
         loadStatus();
+        loadLearn();
       }
       return;
     }
@@ -1180,7 +1194,8 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
       const reply = (res.choices && res.choices[0] && res.choices[0].message && res.choices[0].message.content)
         || res.reply || res.output || res.content || res.text || JSON.stringify(res);
       const dt = ((performance.now() - t0)/1000).toFixed(1);
-      STATE.chat.push({role:'assistant', content: String(reply), meta: `${payload.mode} · ${dt}s`});
+      const toolTrace = Array.isArray(res.tool_trace) ? res.tool_trace : [];
+      STATE.chat.push({role:'assistant', content: String(reply), meta: `${payload.mode} · ${dt}s`, tool_trace: toolTrace});
     } catch(e){
       if(e && e.name === 'AbortError'){
         STATE.chat.push({role:'system', content: 'Generation stopped by user.'});
@@ -1194,6 +1209,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
       sendBtn.disabled = false; sendBtn.textContent = 'Send';
       renderChat();
       loadStatus();
+      loadLearn();
     }
   }
 
@@ -1343,6 +1359,25 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
     } catch(e){ $('learnMsg').innerHTML = `<span class="fail">${esc(e.message)}</span>`; }
     finally { b.disabled = false; }
   });
+
+  async function runWebResearch(){
+    const inp = $('researchTopic');
+    const topic = (inp.value || '').trim();
+    if(!topic){ $('learnMsg').innerHTML = '<span class="fail">Enter a topic to research.</span>'; inp.focus(); return; }
+    const b = $('researchBtn'); b.disabled = true; b.textContent = 'Researching…';
+    $('learnMsg').textContent = `Searching 2026 web for "${topic}"…`;
+    try{
+      const r = await api('/api/learn/research', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({topic})});
+      const added = r.lessons_added ?? (Array.isArray(r.lessons) ? r.lessons.length : 0);
+      const srcs = Array.isArray(r.sources) ? r.sources.length : 0;
+      $('learnMsg').innerHTML = `<span class="${r.ok===false?'fail':'ok'}">Learned ${added} rule(s) from ${srcs} web source(s) for "${esc(topic)}".</span>`;
+      inp.value = '';
+      loadLearn();
+    } catch(e){ $('learnMsg').innerHTML = `<span class="fail">${esc(e.message)}</span>`; }
+    finally { b.disabled = false; b.textContent = 'Learn from Internet (2026 Web Research)'; }
+  }
+  $('researchBtn').addEventListener('click', runWebResearch);
+  $('researchTopic').addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); runWebResearch(); } });
 
   async function runAutoTrain(dry){
     $('learnMsg').textContent = dry ? 'Running fine-tune dry run…' : 'Starting auto fine-tune…';

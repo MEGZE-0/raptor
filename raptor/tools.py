@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
@@ -245,6 +246,196 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+_BROWSER_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+
+def _unwrap_ddg_url(href: str) -> str:
+    raw = (href or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    elif raw.startswith("/"):
+        raw = "https://duckduckgo.com" + raw
+    parsed = urllib.parse.urlparse(raw)
+    if "duckduckgo.com" in (parsed.netloc or "") and parsed.path.startswith("/l/"):
+        qs = urllib.parse.parse_qs(parsed.query)
+        uddg = qs.get("uddg")
+        if uddg and uddg[0]:
+            return uddg[0]
+    return raw
+
+
+class _DDGHTMLParser(HTMLParser):
+    """Extract (title, url, snippet) tuples from DuckDuckGo HTML search results."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.results: list[dict[str, str]] = []
+        self._in_title = False
+        self._title_depth = 0
+        self._title_parts: list[str] = []
+        self._current_url = ""
+        self._in_snippet = False
+        self._snippet_depth = 0
+        self._snippet_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        cls = (attr_map.get("class") or "").split()
+        if tag == "a" and "result__a" in cls:
+            self._in_title = True
+            self._title_depth = 1
+            self._title_parts = []
+            self._current_url = _unwrap_ddg_url(attr_map.get("href") or "")
+            return
+        if self._in_title:
+            self._title_depth += 1
+        if "result__snippet" in cls:
+            self._in_snippet = True
+            self._snippet_depth = 1
+            self._snippet_parts = []
+            return
+        if self._in_snippet:
+            self._snippet_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._in_title:
+            self._title_depth -= 1
+            if self._title_depth <= 0:
+                title = " ".join("".join(self._title_parts).split())
+                url = self._current_url
+                self._in_title = False
+                self._title_parts = []
+                self._current_url = ""
+                if title and url:
+                    self.results.append({"title": title, "url": url, "snippet": ""})
+        if self._in_snippet:
+            self._snippet_depth -= 1
+            if self._snippet_depth <= 0:
+                snippet = " ".join("".join(self._snippet_parts).split())
+                self._in_snippet = False
+                self._snippet_parts = []
+                if self.results and not self.results[-1]["snippet"]:
+                    self.results[-1]["snippet"] = snippet
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title_parts.append(data)
+        elif self._in_snippet:
+            self._snippet_parts.append(data)
+
+
+def _ddg_instant_answer(query: str, max_results: int, timeout: float) -> list[dict[str, str]]:
+    api_url = (
+        "https://api.duckduckgo.com/?q="
+        + urllib.parse.quote_plus(query)
+        + "&format=json&no_html=1"
+    )
+    req = urllib.request.Request(
+        api_url,
+        headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(data, dict):
+        return []
+    results: list[dict[str, str]] = []
+    abstract = (data.get("AbstractText") or "").strip()
+    if abstract:
+        results.append({
+            "title": (data.get("Heading") or query).strip(),
+            "url": (data.get("AbstractURL") or "").strip(),
+            "snippet": abstract,
+        })
+    answer = (data.get("Answer") or data.get("Definition") or "").strip()
+    if answer and len(results) < max_results:
+        results.append({
+            "title": (data.get("Heading") or query).strip(),
+            "url": (data.get("AbstractURL") or data.get("DefinitionURL") or "").strip(),
+            "snippet": answer,
+        })
+    for item in data.get("Results") or []:
+        if len(results) >= max_results:
+            break
+        if isinstance(item, dict) and item.get("FirstURL"):
+            text = (item.get("Text") or "").strip()
+            results.append({
+                "title": text[:80] or item["FirstURL"],
+                "url": item["FirstURL"],
+                "snippet": text,
+            })
+
+    def _collect_topics(topics: list[Any]) -> None:
+        for topic in topics:
+            if len(results) >= max_results:
+                return
+            if not isinstance(topic, dict):
+                continue
+            if isinstance(topic.get("Topics"), list):
+                _collect_topics(topic["Topics"])
+            elif topic.get("FirstURL") and topic.get("Text"):
+                text = str(topic["Text"]).strip()
+                results.append({
+                    "title": text.split(" - ", 1)[0][:80] or str(topic["FirstURL"]),
+                    "url": str(topic["FirstURL"]),
+                    "snippet": text,
+                })
+
+    _collect_topics(data.get("RelatedTopics") or [])
+    return results[:max_results]
+
+
+def web_search(query: str, max_results: int = 5, *, timeout: float = 15.0) -> dict[str, Any]:
+    """Search the live web via DuckDuckGo HTML with Instant Answer JSON fallback."""
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "error": "missing required string argument: query"}
+    limit = max(1, min(20, int(max_results or 5)))
+    html_url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(q)}"
+    req = urllib.request.Request(
+        html_url,
+        headers={
+            "User-Agent": _BROWSER_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+        },
+    )
+    html_err: Exception | None = None
+    results: list[dict[str, str]] = []
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read(512_000).decode("utf-8", errors="replace")
+        parser = _DDGHTMLParser()
+        parser.feed(body)
+        parser.close()
+        results = parser.results[:limit]
+    except Exception as e:  # noqa: BLE001
+        html_err = e
+
+    if not results:
+        try:
+            results = _ddg_instant_answer(q, limit, timeout)
+        except Exception as e:  # noqa: BLE001
+            err_msg = str(html_err or e)
+            return {"ok": False, "query": q, "error": err_msg}
+
+    return {"ok": True, "query": q, "results": results[:limit]}
+
+
+def _tool_web_search(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    if not ctx.allow_net:
+        return {"ok": False, "error": "network access disabled (allow_net=False)"}
+    query = args.get("query")
+    if not query or not isinstance(query, str):
+        return {"ok": False, "error": "missing required string argument: query"}
+    max_results = int(args.get("max_results") or 5)
+    return web_search(query, max_results=max_results, timeout=ctx.timeout_s)
+
+
 def _tool_web_fetch(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not ctx.allow_net:
         return {"ok": False, "error": "network access disabled (allow_net=False)"}
@@ -378,6 +569,20 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
         risk="read",
         handler=_tool_system_info,
     ),
+    "web_search": ToolSpec(
+        name="web_search",
+        description="Search the live web using DuckDuckGo and return titles, URLs, and snippets (requires allow_net).",
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query string."},
+                "max_results": {"type": "integer", "description": "Maximum results to return (default 5)."},
+            },
+            "required": ["query"],
+        },
+        risk="net",
+        handler=_tool_web_search,
+    ),
     "web_fetch": ToolSpec(
         name="web_fetch",
         description="Fetch a public HTTP/HTTPS URL (blocks private/loopback IPs; requires allow_net).",
@@ -422,7 +627,8 @@ BUILTIN_TOOLS: dict[str, ToolSpec] = {
 
 PROFILES: dict[str, tuple[str, ...]] = {
     "safe": ("read_file", "list_dir", "search_files", "system_info"),
-    "web": ("read_file", "list_dir", "search_files", "system_info", "web_fetch"),
+    "smart": ("read_file", "list_dir", "search_files", "system_info", "web_search", "web_fetch"),
+    "web": ("read_file", "list_dir", "search_files", "system_info", "web_search", "web_fetch"),
     "dev": ("read_file", "list_dir", "search_files", "system_info", "run_python", "run_shell"),
     "all": tuple(BUILTIN_TOOLS.keys()),
 }
@@ -612,7 +818,7 @@ def _mcp_tool_specs(cfg: Any) -> list[ToolSpec]:
 # ---------------------------------------------------------------- registry & execution
 
 def list_tools(profile: str = "all", cfg: Any = None) -> list[ToolSpec]:
-    """Return ToolSpecs matching `profile` ('safe', 'web', 'dev', 'all', or comma-separated names)."""
+    """Return ToolSpecs matching `profile` ('safe', 'smart', 'web', 'dev', 'all', or comma-separated names)."""
     p = (profile or "").strip()
     if not p or p.lower() == "none":
         return []

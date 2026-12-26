@@ -387,3 +387,66 @@ def test_bench_endpoint(api_server, monkeypatch, tmp_path):
     assert isinstance(res["summary"], list) and len(res["summary"]) >= 2
     assert len(saved_calls) == 1
     assert saved_calls[0][0] == "demo-q4"
+
+
+def test_learn_research_and_chat_defaults_smart(api_server, monkeypatch):
+    base, _cfg, _tmp = api_server
+
+    # 1. POST /api/learn/research
+    code_bad, res_bad = _post(base, "/api/learn/research", {"topic": ""})
+    assert code_bad == 400
+    assert res_bad["ok"] is False
+
+    seen_topics: list[str] = []
+
+    def _fake_research(topic: str):
+        seen_topics.append(topic)
+        return {
+            "ok": True,
+            "topic": topic,
+            "sources": [{"title": "Python 3.13", "url": "https://docs.python.org/3.13/"}],
+            "lessons_added": 1,
+            "lessons": [{"id": "s-1", "name": "python-313", "instruction": "Use Python 3.13 features."}],
+        }
+
+    monkeypatch.setattr(learn, "research_and_learn", _fake_research, raising=False)
+    code, res = _post(base, "/api/learn/research", {"topic": "Python 3.13"})
+    assert code == 200
+    assert res["ok"] is True
+    assert res["lessons_added"] == 1
+    assert seen_topics == ["Python 3.13"]
+
+    # 2. POST /api/chat defaults to tools_profile="smart", injects learn.system_for, and logs finish_task
+    monkeypatch.setattr(srv, "running_state", lambda: {"host": "127.0.0.1", "port": 8080, "model": "demo-llm"})
+    monkeypatch.setattr(learn, "load_playbook", lambda: {"version": 2, "skills": [{"id": "s1", "name": "web-fact", "instruction": "Always cite 2026 facts."}]})
+    monkeypatch.setattr(learn, "system_for", lambda base_sys, pb, prompt="": (f"{base_sys or ''}\n[Playbook] Always cite 2026 facts.".strip(), pb["skills"]))
+
+    tool_calls: list[dict] = []
+
+    def _fake_tool_loop(url, payload, **kw):
+        tool_calls.append({"payload": payload, "kw": kw})
+        return {
+            "ok": True,
+            "content": "Here are the latest 2026 facts.",
+            "tool_trace": [{"name": "web_search", "ok": True}],
+            "usage": {"total_tokens": 25},
+            "timings": {},
+            "steps": 2,
+        }
+
+    monkeypatch.setattr(runner, "run_tool_loop", _fake_tool_loop)
+
+    finish_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(learn, "finish_task", lambda prompt, out, **_kw: (finish_calls.append((prompt, out)) or {"logged": True}))
+
+    code, chat_res = _post(base, "/api/chat", {"prompt": "What is new in 2026?"})
+    assert code == 200
+    assert chat_res["ok"] is True
+    assert chat_res["tool_trace"] == [{"name": "web_search", "ok": True}]
+    assert chat_res["learn"] == {"logged": True}
+    assert len(tool_calls) == 1
+    assert tool_calls[0]["kw"]["tools_profile"] == "smart"
+    sys_msgs = [m["content"] for m in tool_calls[0]["payload"]["messages"] if m.get("role") == "system"]
+    assert any("Always cite 2026 facts." in s for s in sys_msgs)
+    assert finish_calls == [("What is new in 2026?", "Here are the latest 2026 facts.")]
+

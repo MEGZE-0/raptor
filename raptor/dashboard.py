@@ -500,6 +500,13 @@ class Handler(BaseHTTPRequestHandler):
                 from . import learn
                 limit = int(body.get("limit") or 30)
                 return self._json(learn.reflect_mistakes(limit=limit))
+            if path == "/api/learn/research":
+                from . import learn
+                topic = str(body.get("topic") or "").strip()
+                if not topic:
+                    return self._json({"ok": False, "error": "topic is required"}, 400)
+                res = learn.research_and_learn(topic)
+                return self._json(res, 200 if res.get("ok", True) else 400)
             if path == "/api/learn/mistake":
                 from . import learn
                 prompt_s = str(body.get("prompt") or "")
@@ -662,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
                 url_base = f"http://{st['host']}:{st['port']}"
                 mode = str(body.get("mode") or "chat").strip().lower()
                 verify = str(body.get("verify") or "none").strip().lower()
-                tools_profile = str(body.get("tools_profile") or "off").strip().lower()
+                tools_profile = str(body.get("tools_profile") or "smart").strip().lower()
                 allow_exec = bool(body.get("allow_exec", False))
                 allow_net = bool(body.get("allow_net", False))
                 max_steps = int(body.get("max_steps") or 8)
@@ -683,6 +690,16 @@ class Handler(BaseHTTPRequestHandler):
                     if not user_prompt:
                         last_m = messages[-1]
                         user_prompt = str(last_m.get("content") if isinstance(last_m, dict) else last_m or "")
+
+                try:
+                    from . import learn
+                    pb = learn.load_playbook()
+                    if pb.get("skills"):
+                        learned_sys, _ = learn.system_for(system, pb, prompt=user_prompt)
+                        if learned_sys:
+                            system = learned_sys
+                except Exception:  # noqa: BLE001
+                    pass
 
                 try:
                     if tools_profile and tools_profile != "off":
