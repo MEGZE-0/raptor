@@ -244,3 +244,146 @@ def test_chat_modes_and_app_quit(api_server, monkeypatch):
     code, quit_res = _post(base, "/api/app/quit", {})
     assert code == 200
     assert quit_res["ok"] is True
+
+
+def test_chat_stream_sse(api_server, monkeypatch):
+    import http.client
+    import io
+    from urllib.parse import urlparse
+
+    base, _cfg, _tmp = api_server
+
+    # 1. No running server -> 409
+    monkeypatch.setattr(srv, "running_state", lambda: None)
+    code, err = _post(base, "/api/chat/stream", {"prompt": "hi"})
+    assert code == 409
+    assert err["ok"] is False
+
+    # 2. Running server -> SSE stream with mocked urllib.request.urlopen
+    monkeypatch.setattr(
+        srv,
+        "running_state",
+        lambda: {"host": "127.0.0.1", "port": 18080, "model": "demo-llm", "model_id": "demo-llm"},
+    )
+
+    seen_payloads: list[dict] = []
+    sse_bytes = (
+        b'data: {"choices": [{"delta": {"reasoning_content": "step 1"}}]}\n\n'
+        b'data: {"choices": [{"delta": {"content": "Hello "}}]}\n\n'
+        b'data: {"choices": [{"delta": {"content": "world"}, "finish_reason": "stop"}], '
+        b'"usage": {"total_tokens": 9}, "timings": {"predicted_per_second": 42.0}}\n\n'
+        b'data: [DONE]\n\n'
+    )
+
+    class _FakeSSEResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def _fake_urlopen(req, timeout=300.0):
+        seen_payloads.append(json.loads(req.data.decode("utf-8")))
+        return _FakeSSEResp(sse_bytes)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    learn_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        learn,
+        "finish_task",
+        lambda prompt, out, **_kw: (learn_calls.append((prompt, out)) or {"logged": True}),
+    )
+
+    parsed = urlparse(base)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)
+    conn.request(
+        "POST",
+        "/api/chat/stream",
+        body=json.dumps({"prompt": "Say hi", "mode": "reason"}),
+        headers={"Content-Type": "application/json"},
+    )
+    resp = conn.getresponse()
+    raw = resp.read().decode("utf-8")
+    conn.close()
+
+    assert resp.status == 200
+    assert "text/event-stream" in (resp.getheader("Content-Type") or "")
+    assert "no-cache" in (resp.getheader("Cache-Control") or "")
+
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["stream"] is True
+    assert seen_payloads[0]["temperature"] == 0.3
+    assert any(m.get("role") == "system" for m in seen_payloads[0]["messages"])
+
+    events = [
+        json.loads(line[5:].strip())
+        for line in raw.splitlines()
+        if line.startswith("data:")
+    ]
+    assert len(events) == 4
+    assert events[0] == {"delta": "", "reasoning_delta": "step 1"}
+    assert events[1] == {"delta": "Hello ", "reasoning_delta": ""}
+    assert events[2] == {"delta": "world", "reasoning_delta": ""}
+    assert events[3]["done"] is True
+    assert events[3]["content"] == "Hello world"
+    assert events[3]["usage"] == {"total_tokens": 9}
+    assert events[3]["timings"] == {"predicted_per_second": 42.0}
+    assert events[3]["learn"] == {"logged": True}
+    assert learn_calls == [("Say hi", "Hello world")]
+
+
+def test_bench_endpoint(api_server, monkeypatch, tmp_path):
+    import subprocess
+    from raptor import benchstore
+
+    base, _cfg, _tmp = api_server
+
+    # 1. No engine -> 400
+    monkeypatch.setattr(engines, "primary_engine", lambda *_a, **_k: None)
+    code, res = _post(base, "/api/bench", {"model": "demo"})
+    assert code == 400
+    assert res["ok"] is False
+
+    # 2. Engine present, model not found -> 404
+    fake_bench = tmp_path / "llama-bench"
+    fake_bench.write_text("stub", encoding="utf-8")
+    fake_engine = SimpleNamespace(
+        binary=lambda name: fake_bench if name == "llama-bench" else None,
+        env=lambda: {},
+    )
+    monkeypatch.setattr(engines, "primary_engine", lambda *_a, **_k: fake_engine)
+    monkeypatch.setattr(dashboard, "_find_model", lambda _cfg, _q: (None, None))
+    code, res = _post(base, "/api/bench", {"model": "missing"})
+    assert code == 404
+    assert res["ok"] is False
+
+    # 3. Engine + model present -> runs llama-bench, saves to benchstore, returns summary
+    fake_model = SimpleNamespace(id="demo-q4", path=str(tmp_path / "demo.gguf"))
+    fake_plan = {"placement": "gpu", "gpu_layers": 32, "total_layers": 32, "ctx_pick": 8192, "kv": "q8"}
+    monkeypatch.setattr(dashboard, "_find_model", lambda _cfg, _q: (fake_model, fake_plan))
+
+    bench_json = json.dumps([
+        {"n_prompt": 128, "n_gen": 0, "avg_ts": 412.5},
+        {"n_prompt": 0, "n_gen": 64, "avg_ts": 54.2},
+    ])
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: SimpleNamespace(returncode=0, stdout=bench_json, stderr=""),
+    )
+
+    saved_calls: list[tuple] = []
+    monkeypatch.setattr(
+        benchstore,
+        "save_benchmark",
+        lambda mid, ctx, kv, rec: (saved_calls.append((mid, ctx, kv, rec)) or tmp_path / "bench.json"),
+    )
+
+    code, res = _post(base, "/api/bench", {"model": "demo-q4"})
+    assert code == 200
+    assert res["ok"] is True
+    assert res["model"] == "demo-q4"
+    assert isinstance(res["summary"], list) and len(res["summary"]) >= 2
+    assert len(saved_calls) == 1
+    assert saved_calls[0][0] == "demo-q4"

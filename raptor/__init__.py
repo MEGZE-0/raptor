@@ -8,5 +8,5 @@ tools, local API server wrapper, web dashboard, downloader, self-learning
 harness, optional LoRA fine-tuning layer and build tooling.
 """
 
-__version__ = "2.7.0"
+__version__ = "2.8.0"
 APP_NAME = "raptor"

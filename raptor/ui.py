@@ -237,6 +237,34 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
 @media (prefers-reduced-motion:reduce){
   *{transition:none !important;animation:none !important}
 }
+
+/* Command Palette (Ctrl+K / Cmd+K) */
+.cmdk-overlay{
+  position:fixed;inset:0;z-index:100;background:rgba(6,8,12,0.72);
+  backdrop-filter:blur(6px);display:flex;align-items:flex-start;justify-content:center;
+  padding:12vh 16px 16px;
+}
+.cmdk-modal{
+  width:100%;max-width:560px;background:var(--surface);border:1px solid var(--border-strong);
+  border-radius:var(--radius);box-shadow:0 24px 64px rgba(0,0,0,0.65);overflow:hidden;
+  display:flex;flex-direction:column;
+}
+.cmdk-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border)}
+.cmdk-head input{
+  flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:14.5px;
+}
+.cmdk-kbd{
+  font-family:var(--mono);font-size:11px;padding:2px 6px;border-radius:4px;
+  background:var(--elevated);border:1px solid var(--border);color:var(--text-3);
+}
+.cmdk-list{max-height:340px;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:2px}
+.cmdk-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;
+  padding:9px 11px;border-radius:var(--radius-sm);border:1px solid transparent;
+  background:transparent;color:var(--text-2);font-size:13.5px;
+}
+.cmdk-item:hover,.cmdk-item.active{background:var(--ember-dim);border-color:rgba(255,110,31,0.3);color:var(--text)}
+.cmdk-item-sub{font-size:11.5px;color:var(--text-3)}
 </style>
 </head>
 <body>
@@ -287,6 +315,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
         <span id="srvPill" class="pill offline"><span class="dot"></span><span id="srvPillText">Server Stopped</span></span>
       </div>
       <div class="topbar-right">
+        <button id="cmdkBtn" class="btn ghost sm" type="button" title="Command Palette (Ctrl+K)" aria-label="Open Command Palette">⌘K</button>
         <span id="topVramPill" class="pill num">VRAM —</span>
         <button id="updateBadge" class="btn sm primary" type="button" style="display:none" aria-label="Install RAPTOR update">Update</button>
       </div>
@@ -348,6 +377,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
             <div class="composer-row">
               <textarea id="chatInput" placeholder="Ask RAPTOR… (Enter to send, Shift+Enter for newline)" aria-label="Chat prompt"></textarea>
               <button id="chatClearBtn" class="btn" type="button" aria-label="Clear conversation">Clear</button>
+              <button id="chatStopBtn" class="btn danger" type="button" style="display:none" aria-label="Stop generation">Stop</button>
               <button id="chatSendBtn" class="btn primary" type="button" aria-label="Send prompt">Send</button>
             </div>
           </div>
@@ -401,6 +431,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
                 <option value="q4">KV q4</option>
               </select>
               <button id="scanBtn" class="btn primary" type="button">Scan Full PC</button>
+              <button id="benchModelsBtn" class="btn" type="button">Benchmark</button>
               <button id="discoverBtn" class="btn" type="button">Import Ollama / LM Studio / HF</button>
             </div>
           </div>
@@ -574,8 +605,10 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
                 <option value="cpu">CPU Only</option>
               </select>
               <button id="installEngBtn" class="btn primary" type="button">1-Click Install Engine</button>
+              <button id="benchSysBtn" class="btn" type="button">Benchmark</button>
             </div>
             <div id="engMsg" class="muted" style="font-size:12.5px"></div>
+            <div id="benchMsg" class="muted num" style="font-size:12.5px;margin-top:6px"></div>
           </div>
 
           <div class="card">
@@ -633,10 +666,22 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
   </div>
 </div>
 
+<div id="cmdkOverlay" class="cmdk-overlay" role="dialog" aria-modal="true" aria-label="Command Palette" style="display:none">
+  <div class="cmdk-modal">
+    <div class="cmdk-head">
+      <span class="dim" style="font-size:15px">⌘</span>
+      <input id="cmdkInput" type="text" placeholder="Type a command, view, or model…" autocomplete="off" aria-label="Command Palette Search">
+      <span class="cmdk-kbd">ESC</span>
+    </div>
+    <div id="cmdkList" class="cmdk-list"></div>
+  </div>
+</div>
+
 <script>
 (function(){
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const VIEW_ORDER = ['chat','models','store','learn','connect','system'];
   const STATE = {
     view: 'chat',
     models: [],
@@ -648,6 +693,11 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
     connTarget: 'hermes',
     tools: [],
     dlTimer: null,
+    statusTimer: null,
+    chatAbort: null,
+    streaming: false,
+    vramTxt: '—',
+    cmdkIdx: 0,
   };
 
   async function api(url, opts){
@@ -723,6 +773,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
       const vTot = h.vram_mb ? (h.vram_mb/1024).toFixed(1) : null;
       const vFree = h.gpu_free_mb != null ? (h.gpu_free_mb/1024).toFixed(1) : null;
       const vTxt = vTot ? (vFree ? `${vFree}/${vTot} GB` : `${vTot} GB`) : 'CPU';
+      STATE.vramTxt = vTxt;
       $('topVramPill').textContent = 'VRAM ' + vTxt;
 
       const pill = $('srvPill');
@@ -738,8 +789,10 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
         $('chatSrvBtn').textContent = 'Start Server';
         $('chatSrvBtn').className = 'btn sm primary';
       }
-      const tps = srv.tok_s != null ? Number(srv.tok_s).toFixed(1) : '0.0';
-      $('chatPerfPill').textContent = `${tps} tok/s · VRAM ${vTxt}`;
+      if(!STATE.streaming){
+        const tps = srv.tok_s != null ? Number(srv.tok_s).toFixed(1) : '0.0';
+        $('chatPerfPill').textContent = `${tps} tok/s · VRAM ${vTxt}`;
+      }
 
       // PC Strip
       $('pcGpuName').textContent = h.gpu || 'CPU Only';
@@ -1002,34 +1055,151 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
   async function sendChat(){
     const inp = $('chatInput');
     const text = inp.value.trim();
-    if(!text) return;
+    if(!text || STATE.streaming) return;
     inp.value = '';
     STATE.chat.push({role:'user', content: text});
-    renderChat();
+
     const sendBtn = $('chatSendBtn');
-    sendBtn.disabled = true; sendBtn.textContent = 'Thinking…';
+    const stopBtn = $('chatStopBtn');
+    const tools = $('chatTools').value;
+    const verify = $('chatVerify').value;
+    const useStream = (tools === 'off' && verify === 'none');
+    const payload = {
+      messages: STATE.chat.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({role:m.role, content:m.content})),
+      mode: $('chatMode').value,
+      verify,
+      tools_profile: tools,
+    };
+
+    STATE.chatAbort = new AbortController();
+    STATE.streaming = true;
+    sendBtn.disabled = true; sendBtn.textContent = useStream ? 'Streaming…' : 'Thinking…';
+    stopBtn.style.display = '';
+
     const t0 = performance.now();
+    if(useStream){
+      const aMsg = {role:'assistant', content:'', meta:`${payload.mode} · streaming…`};
+      STATE.chat.push(aMsg);
+      renderChat();
+      const streamEl = $('chatStream');
+      const lastMsgEl = streamEl.lastElementChild;
+      const bodyEl = lastMsgEl ? lastMsgEl.querySelector('.msg-body') : null;
+      const metaEl = lastMsgEl ? lastMsgEl.querySelector('.msg-hd .dim') : null;
+      let tokCount = 0;
+      let finalTps = null;
+
+      try{
+        const resp = await fetch('/api/chat/stream', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(payload),
+          signal: STATE.chatAbort.signal,
+        });
+        if(!resp.ok){
+          let errJson = {};
+          try{ errJson = await resp.json(); } catch(_){}
+          throw new Error(errJson.error || errJson.why || ('HTTP ' + resp.status));
+        }
+        if(!resp.body || !resp.body.getReader){
+          throw new Error('Streaming not supported by browser');
+        }
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder('utf-8');
+        let buf = '';
+        let doneFlag = false;
+
+        while(!doneFlag){
+          const {value, done} = await reader.read();
+          if(done) break;
+          buf += dec.decode(value, {stream: true});
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for(const rawLine of lines){
+            const line = rawLine.trim();
+            if(!line || !line.startsWith('data:')) continue;
+            const dataStr = line.slice(5).trim();
+            if(!dataStr || dataStr === '[DONE]'){ doneFlag = true; break; }
+            let ev = null;
+            try{ ev = JSON.parse(dataStr); } catch(_){ continue; }
+            if(ev.error) throw new Error(ev.error);
+            if(ev.delta){
+              aMsg.content += ev.delta;
+              tokCount += 1;
+              const elapsed = (performance.now() - t0) / 1000;
+              const liveTps = elapsed > 0.05 ? (tokCount / elapsed).toFixed(1) : '0.0';
+              $('chatPerfPill').textContent = `${liveTps} tok/s · VRAM ${STATE.vramTxt}`;
+              if(bodyEl) bodyEl.innerHTML = renderMd(aMsg.content);
+              streamEl.scrollTop = streamEl.scrollHeight;
+            }
+            if(ev.done){
+              if(ev.content && !aMsg.content) aMsg.content = ev.content;
+              const tm = ev.timings || {};
+              const usg = ev.usage || {};
+              const elapsed = (performance.now() - t0) / 1000;
+              if(tm.predicted_per_second != null) finalTps = Number(tm.predicted_per_second);
+              else if(tm.tok_s != null) finalTps = Number(tm.tok_s);
+              else if(usg.completion_tokens != null && elapsed > 0.05) finalTps = Number(usg.completion_tokens) / elapsed;
+              doneFlag = true;
+              break;
+            }
+          }
+        }
+        const dt = ((performance.now() - t0)/1000).toFixed(1);
+        const tpsStr = finalTps != null ? finalTps.toFixed(1) : (Number(dt) > 0.05 ? (tokCount / Number(dt)).toFixed(1) : '0.0');
+        aMsg.meta = `${payload.mode} · ${dt}s · ${tpsStr} tok/s`;
+        $('chatPerfPill').textContent = `${tpsStr} tok/s · VRAM ${STATE.vramTxt}`;
+      } catch(e){
+        const dt = ((performance.now() - t0)/1000).toFixed(1);
+        if(e && e.name === 'AbortError'){
+          aMsg.meta = `${payload.mode} · stopped (${dt}s)`;
+          if(metaEl) metaEl.textContent = aMsg.meta;
+        } else {
+          if(!aMsg.content) STATE.chat.pop();
+          STATE.chat.push({role:'system', content: 'Chat error: ' + (e.message || e)});
+        }
+      } finally {
+        STATE.streaming = false;
+        STATE.chatAbort = null;
+        stopBtn.style.display = 'none';
+        sendBtn.disabled = false; sendBtn.textContent = 'Send';
+        renderChat();
+        loadStatus();
+      }
+      return;
+    }
+
+    renderChat();
     try{
-      const payload = {
-        messages: STATE.chat.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({role:m.role, content:m.content})),
-        mode: $('chatMode').value,
-        verify: $('chatVerify').value,
-        tools_profile: $('chatTools').value,
-      };
-      const res = await api('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+      const r = await fetch('/api/chat', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(payload), signal: STATE.chatAbort.signal
+      });
+      let res = {};
+      try{ res = await r.json(); } catch(_){}
+      if(!r.ok) throw new Error(res.error || res.why || ('HTTP ' + r.status));
       const reply = (res.choices && res.choices[0] && res.choices[0].message && res.choices[0].message.content)
         || res.reply || res.output || res.content || res.text || JSON.stringify(res);
       const dt = ((performance.now() - t0)/1000).toFixed(1);
       STATE.chat.push({role:'assistant', content: String(reply), meta: `${payload.mode} · ${dt}s`});
     } catch(e){
-      STATE.chat.push({role:'system', content: 'Chat error: ' + e.message});
+      if(e && e.name === 'AbortError'){
+        STATE.chat.push({role:'system', content: 'Generation stopped by user.'});
+      } else {
+        STATE.chat.push({role:'system', content: 'Chat error: ' + e.message});
+      }
     } finally {
+      STATE.streaming = false;
+      STATE.chatAbort = null;
+      stopBtn.style.display = 'none';
       sendBtn.disabled = false; sendBtn.textContent = 'Send';
       renderChat();
       loadStatus();
     }
   }
 
+  $('chatStopBtn').addEventListener('click', () => {
+    if(STATE.chatAbort) STATE.chatAbort.abort();
+  });
   $('chatSendBtn').addEventListener('click', sendChat);
   $('chatClearBtn').addEventListener('click', () => { STATE.chat = []; renderChat(); });
   $('chatInput').addEventListener('keydown', e => {
@@ -1113,6 +1283,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
   });
 
   async function pollDownloads(){
+    if(document.hidden) return;
     try{
       const d = await api('/api/downloads');
       const items = d.downloads || d.active || [];
@@ -1123,7 +1294,7 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
           <span><b>${esc(x.repo || x.target || '?')}</b> <span class="muted">${esc(x.status || '')}</span></span>
           <span class="mono">${x.progress != null ? Math.round(x.progress) + '%' : ''}</span>
         </div>`).join('');
-      if(STATE.view === 'store') setTimeout(pollDownloads, 2000);
+      if(STATE.view === 'store' && !document.hidden) setTimeout(pollDownloads, 2000);
     } catch(_){
       $('dlStrip').style.display = 'none';
     }
@@ -1337,11 +1508,179 @@ tbody tr:hover{background:rgba(255,255,255,0.02)}
     document.body.innerHTML = '<div style="padding:48px;text-align:center;color:var(--text-2)">RAPTOR Desktop App closed. You may close this window.</div>';
   });
 
-  /* ---- INIT ---- */
+  /* ---- BENCHMARK ---- */
+  function extractBenchMetrics(r){
+    const rec = r.record || r;
+    let pp = rec.pp_tps ?? rec.pp ?? r.pp_tps ?? r.pp ?? null;
+    let tg = rec.tg_tps ?? rec.tg ?? r.tg_tps ?? r.tg ?? null;
+    const rows = r.summary || rec.tests || r.tests || [];
+    if(Array.isArray(rows)){
+      for(const row of rows){
+        const t = String(row.test || row.name || '').toLowerCase();
+        const val = row.tps ?? row.avg_ts ?? row.ts ?? row['t/s'];
+        if(val != null){
+          if(pp == null && t.startsWith('pp')) pp = Number(val);
+          if(tg == null && t.startsWith('tg')) tg = Number(val);
+        }
+      }
+    }
+    return {pp, tg};
+  }
+
+  async function runBench(btn, outEl){
+    const model = STATE.activeModel || $('chatModelSel').value || (STATE.models[0] && STATE.models[0].path) || '';
+    const prev = btn ? btn.textContent : '';
+    if(btn){ btn.disabled = true; btn.textContent = 'Benchmarking…'; }
+    if(outEl) outEl.innerHTML = '<span class="warn">Running llama-bench…</span>';
+    try{
+      const r = await api('/api/bench', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({model})
+      });
+      if(r.ok === false) throw new Error(r.error || r.why || 'Benchmark failed');
+      const {pp, tg} = extractBenchMetrics(r);
+      const ppTxt = pp != null ? Number(pp).toFixed(1) + ' tok/s' : '—';
+      const tgTxt = tg != null ? Number(tg).toFixed(1) + ' tok/s' : '—';
+      const msg = `<span class="ok">Bench: pp ${esc(ppTxt)} · tg ${esc(tgTxt)}</span>`;
+      if($('modelsStatus')) $('modelsStatus').innerHTML = msg;
+      if($('benchMsg')) $('benchMsg').innerHTML = msg;
+    } catch(e){
+      const errHtml = `<span class="fail">${esc(e.message)}</span>`;
+      if(outEl) outEl.innerHTML = errHtml;
+    } finally {
+      if(btn){ btn.disabled = false; btn.textContent = prev; }
+    }
+  }
+  $('benchModelsBtn').addEventListener('click', () => runBench($('benchModelsBtn'), $('modelsStatus')));
+  $('benchSysBtn').addEventListener('click', () => runBench($('benchSysBtn'), $('benchMsg')));
+
+  /* ---- COMMAND PALETTE (Ctrl+K / Cmd+K) ---- */
+  function buildCmdkItems(query){
+    const q = (query || '').trim().toLowerCase();
+    const items = [
+      {title:'View: Chat & Agent', sub:'Ctrl+1', run:() => switchView('chat')},
+      {title:'View: My Models & PC', sub:'Ctrl+2', run:() => switchView('models')},
+      {title:'View: Model Store', sub:'Ctrl+3', run:() => switchView('store')},
+      {title:'View: Self-Learning', sub:'Ctrl+4', run:() => switchView('learn')},
+      {title:'View: Connect & Tools', sub:'Ctrl+5', run:() => switchView('connect')},
+      {title:'View: Engine & System', sub:'Ctrl+6', run:() => switchView('system')},
+      {title:'Clean RAM', sub:'Free cached system memory', run:() => { switchView('models'); $('cleanRamBtn').click(); }},
+      {title:'Scan Full PC', sub:'Discover local GGUF models', run:() => { switchView('models'); $('scanBtn').click(); }},
+      {title:'Reflect on Mistakes', sub:'Distill playbook rules', run:() => { switchView('learn'); $('reflectBtn').click(); }},
+      {title:'Apply Turbo', sub:'Apply tuned GPU/KV defaults', run:() => { switchView('system'); $('applyTurboBtn').click(); }},
+      {title:'Benchmark Model', sub:'Measure pp / tg tok/s', run:() => runBench($('benchModelsBtn'), $('modelsStatus'))},
+      {title: STATE.serverRunning ? 'Stop Server' : 'Start Server', sub:'Toggle active model server', run:() => $('chatSrvBtn').click()},
+    ];
+    for(const m of STATE.models){
+      items.push({
+        title: 'Switch Model: ' + m.name,
+        sub: `${Number(m.size_gib||0).toFixed(1)} GiB · score ${m.score||0}`,
+        run: () => {
+          $('chatModelSel').value = m.path;
+          switchView('chat');
+          startServer(m.path);
+        }
+      });
+    }
+    if(!q) return items;
+    return items.filter(it => it.title.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q));
+  }
+
+  function renderCmdk(){
+    const items = buildCmdkItems($('cmdkInput').value);
+    STATE.cmdkIdx = Math.max(0, Math.min(STATE.cmdkIdx, Math.max(0, items.length - 1)));
+    const list = $('cmdkList');
+    if(!items.length){
+      list.innerHTML = '<div class="muted" style="padding:14px;text-align:center">No matching commands.</div>';
+      return;
+    }
+    list.innerHTML = items.map((it, idx) => `
+      <button class="cmdk-item${idx === STATE.cmdkIdx ? ' active' : ''}" type="button" data-cmdk-idx="${idx}">
+        <span>${esc(it.title)}</span>
+        <span class="cmdk-item-sub">${esc(it.sub)}</span>
+      </button>`).join('');
+    list._items = items;
+  }
+
+  function openCmdk(){
+    $('cmdkOverlay').style.display = 'flex';
+    $('cmdkInput').value = '';
+    STATE.cmdkIdx = 0;
+    renderCmdk();
+    $('cmdkInput').focus();
+  }
+  function closeCmdk(){
+    $('cmdkOverlay').style.display = 'none';
+  }
+  function toggleCmdk(){
+    if($('cmdkOverlay').style.display === 'none') openCmdk();
+    else closeCmdk();
+  }
+
+  $('cmdkBtn').addEventListener('click', toggleCmdk);
+  $('cmdkOverlay').addEventListener('click', e => {
+    if(e.target === $('cmdkOverlay')) closeCmdk();
+  });
+  $('cmdkInput').addEventListener('input', () => { STATE.cmdkIdx = 0; renderCmdk(); });
+  $('cmdkList').addEventListener('click', e => {
+    const b = e.target.closest('.cmdk-item[data-cmdk-idx]');
+    if(!b) return;
+    const items = $('cmdkList')._items || [];
+    const it = items[Number(b.dataset.cmdkIdx)];
+    closeCmdk();
+    if(it) it.run();
+  });
+  $('cmdkInput').addEventListener('keydown', e => {
+    const items = $('cmdkList')._items || [];
+    if(e.key === 'ArrowDown'){ e.preventDefault(); if(items.length){ STATE.cmdkIdx = (STATE.cmdkIdx + 1) % items.length; renderCmdk(); } }
+    else if(e.key === 'ArrowUp'){ e.preventDefault(); if(items.length){ STATE.cmdkIdx = (STATE.cmdkIdx - 1 + items.length) % items.length; renderCmdk(); } }
+    else if(e.key === 'Enter'){ e.preventDefault(); const it = items[STATE.cmdkIdx]; closeCmdk(); if(it) it.run(); }
+    else if(e.key === 'Escape'){ e.preventDefault(); closeCmdk(); }
+  });
+
+  document.addEventListener('keydown', e => {
+    if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'){
+      e.preventDefault();
+      toggleCmdk();
+      return;
+    }
+    if((e.ctrlKey || e.metaKey) && e.key >= '1' && e.key <= '6'){
+      e.preventDefault();
+      const v = VIEW_ORDER[Number(e.key) - 1];
+      if(v) switchView(v);
+      return;
+    }
+    if(e.key === 'Escape' && $('cmdkOverlay').style.display !== 'none'){
+      e.preventDefault();
+      closeCmdk();
+    }
+  });
+
+  /* ---- ZERO-IDLE-CPU VISIBILITY POLLING & INIT ---- */
+  function startStatusPolling(){
+    if(STATE.statusTimer) clearInterval(STATE.statusTimer);
+    if(!document.hidden){
+      STATE.statusTimer = setInterval(() => {
+        if(!document.hidden) loadStatus();
+      }, 5000);
+    }
+  }
+  function stopStatusPolling(){
+    if(STATE.statusTimer){ clearInterval(STATE.statusTimer); STATE.statusTimer = null; }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden){
+      stopStatusPolling();
+    } else {
+      loadStatus();
+      startStatusPolling();
+    }
+  });
+
   loadStatus();
   loadModels();
   checkUpdate(false);
-  setInterval(loadStatus, 5000);
+  startStatusPolling();
 })();
 </script>
 </body>

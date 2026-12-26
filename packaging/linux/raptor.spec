@@ -7,7 +7,7 @@
 %global _binary_payload w9.gzdio
 
 %if ! %{defined raptor_version}
-%global raptor_version 2.7.0
+%global raptor_version 2.8.0
 %endif
 %if ! %{defined raptor_binary}
 %global raptor_binary %{_sourcedir}/raptor
@@ -42,6 +42,20 @@ install -Dm644 "%{raptor_root}/packaging/completions/raptor.bash" "%{buildroot}%
 install -Dm644 "%{raptor_root}/packaging/completions/raptor.zsh" "%{buildroot}%{_datadir}/zsh/site-functions/_raptor"
 install -Dm644 "%{raptor_root}/packaging/completions/raptor.fish" "%{buildroot}%{_datadir}/fish/vendor_completions.d/raptor.fish"
 install -Dm644 "%{raptor_root}/packaging/linux/raptor.service" "%{buildroot}%{_usr}/lib/systemd/user/raptor.service"
+install -d "%{buildroot}%{_datadir}/applications"
+cat <<'EOF' > "%{buildroot}%{_datadir}/applications/raptor.desktop"
+[Desktop Entry]
+Name=RAPTOR
+Comment=Local AI Cockpit for llama.cpp
+Exec=raptor app
+Icon=raptor
+Terminal=false
+Type=Application
+Categories=Development;Utility;
+EOF
+if [ -f "%{raptor_root}/branding/raptor-icon.png" ]; then
+  install -Dm644 "%{raptor_root}/branding/raptor-icon.png" "%{buildroot}%{_datadir}/icons/hicolor/256x256/apps/raptor.png"
+fi
 install -Dm644 "%{raptor_root}/LICENSE" "%{buildroot}%{_datadir}/licenses/raptor/LICENSE"
 install -Dm644 "%{raptor_root}/packaging/LICENSE-BINARY.txt" "%{buildroot}%{_datadir}/licenses/raptor/LICENSE-BINARY.txt"
 install -Dm644 "%{raptor_root}/packaging/THIRD_PARTY_NOTICES.md" "%{buildroot}%{_datadir}/licenses/raptor/THIRD_PARTY_NOTICES.md"
@@ -53,6 +67,8 @@ install -Dm644 "%{raptor_root}/packaging/THIRD_PARTY_NOTICES.md" "%{buildroot}%{
 %{_datadir}/zsh/site-functions/_raptor
 %{_datadir}/fish/vendor_completions.d/raptor.fish
 %{_usr}/lib/systemd/user/raptor.service
+%{_datadir}/applications/raptor.desktop
+%{_datadir}/icons/hicolor/256x256/apps/raptor.png
 %{_datadir}/licenses/raptor/LICENSE
 %{_datadir}/licenses/raptor/LICENSE-BINARY.txt
 %{_datadir}/licenses/raptor/THIRD_PARTY_NOTICES.md

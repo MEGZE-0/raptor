@@ -119,6 +119,18 @@ def launch_app(
                 proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 proc = None
+        if proc is not None and os.name == "nt":
+            try:
+                from . import cli
+
+                if cli._owns_console():
+                    import ctypes
+
+                    hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+                    if hwnd:
+                        ctypes.windll.user32.ShowWindow(hwnd, 0)
+            except Exception:  # noqa: BLE001
+                pass
         if proc is None:
             webbrowser.open(url)
             detached = True

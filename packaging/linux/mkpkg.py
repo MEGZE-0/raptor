@@ -39,6 +39,17 @@ DESCRIPTION = (
 )
 VENDOR = "RAPTOR (raptor) contributors"
 
+DESKTOP_ENTRY = (
+    "[Desktop Entry]\n"
+    "Name=RAPTOR\n"
+    "Comment=Local AI Cockpit for llama.cpp\n"
+    "Exec=raptor app\n"
+    "Icon=raptor\n"
+    "Terminal=false\n"
+    "Type=Application\n"
+    "Categories=Development;Utility;\n"
+)
+
 
 def _epoch() -> int:
     raw = os.environ.get("SOURCE_DATE_EPOCH")
@@ -72,6 +83,10 @@ def payload_files(root: Path, binary: Path) -> list[tuple[str, bytes, int]]:
     unit = root / "packaging" / "linux" / "raptor.service"
     if unit.is_file():
         items.append(("usr/lib/systemd/user/raptor.service", unit.read_bytes(), 0o644))
+    items.append(("usr/share/applications/raptor.desktop", DESKTOP_ENTRY.encode("utf-8"), 0o644))
+    icon = root / "branding" / "raptor-icon.png"
+    if icon.is_file():
+        items.append(("usr/share/icons/hicolor/256x256/apps/raptor.png", icon.read_bytes(), 0o644))
     for src, dest in (
         ("LICENSE", "usr/share/doc/raptor/LICENSE"),
         ("packaging/LICENSE-BINARY.txt", "usr/share/doc/raptor/LICENSE-BINARY.txt"),
@@ -243,6 +258,8 @@ Install into ~/.local (optional)
   install -Dm755 raptor ~/.local/bin/raptor
   install -Dm644 completions/raptor.bash ~/.local/share/bash-completion/completions/raptor
   install -Dm644 man/raptor.1 ~/.local/share/man/man1/raptor.1
+  install -Dm644 raptor.desktop ~/.local/share/applications/raptor.desktop
+  install -Dm644 raptor.png ~/.local/share/icons/hicolor/256x256/apps/raptor.png
   cp raptor.service ~/.config/systemd/user/   # optional dashboard service
 
 You still need a llama.cpp engine (llama-server + llama-bench): point
@@ -261,6 +278,10 @@ def build_tarball(out_dir: Path, version: str, root: Path, binary: Path,
     entries: list[tuple[str, bytes | None, int]] = [(top + "/", None, 0o755)]
     entries.append((top + "/raptor", Path(binary).read_bytes(), 0o755))
     entries.append((top + "/README.txt", _TARBALL_README.format(version=version).encode("utf-8"), 0o644))
+    entries.append((top + "/raptor.desktop", DESKTOP_ENTRY.encode("utf-8"), 0o644))
+    icon = root / "branding" / "raptor-icon.png"
+    if icon.is_file():
+        entries.append((top + "/raptor.png", icon.read_bytes(), 0o644))
     for sub, src in (
         ("completions/raptor.bash", "packaging/completions/raptor.bash"),
         ("completions/raptor.zsh", "packaging/completions/raptor.zsh"),

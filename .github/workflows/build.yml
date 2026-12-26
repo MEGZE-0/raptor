@@ -51,6 +51,9 @@ jobs:
         run: python -m pip install --upgrade pip pyinstaller psutil pillow pytest
       - name: Build single-file binary
         run: python -m PyInstaller --noconfirm --clean packaging/raptor.spec
+      - name: Build Windows Setup installer
+        if: runner.os == 'Windows'
+        run: python -m PyInstaller --noconfirm --clean packaging/raptor-setup.spec
       - name: Smoke test binary
         shell: bash
         run: |
@@ -87,6 +90,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.exe }}
+            dist/RAPTOR-Setup.exe
             doctor.json
           if-no-files-found: error
       - name: Upload Linux packages
@@ -112,6 +116,7 @@ jobs:
         run: |
           mkdir -p release
           cp artifacts/raptor-windows-x64/dist/raptor.exe release/raptor-windows-x64.exe
+          cp artifacts/raptor-windows-x64/dist/RAPTOR-Setup.exe release/RAPTOR-Setup.exe
           cp artifacts/raptor-linux-x64/dist/raptor release/raptor-linux-x64
           chmod +x release/raptor-linux-x64
           if [ -d artifacts/raptor-linux-packages ]; then

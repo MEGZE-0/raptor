@@ -749,6 +749,202 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:  # noqa: BLE001
                     pass
                 return self._json(res)
+            if path == "/api/chat/stream":
+                import urllib.error
+                import urllib.request
+                from . import run as runner, server as srv
+
+                st = srv.running_state()
+                if not st:
+                    return self._json({"ok": False, "error": "no model server running; POST /api/server/start first"}, 409)
+                url_base = f"http://{st['host']}:{st['port']}"
+                mode = str(body.get("mode") or "chat").strip().lower()
+                max_tokens = int(body.get("max_tokens") or body.get("n_predict") or 512)
+                temperature = float(body["temperature"]) if body.get("temperature") is not None else None
+                system = str(body["system"]) if body.get("system") is not None else None
+                messages = body.get("messages") if isinstance(body.get("messages"), list) else None
+                prompt_val = body.get("prompt")
+                model_name = str(body.get("model") or st.get("model") or "local")
+
+                user_prompt = str(prompt_val or "")
+                if not user_prompt and messages:
+                    for m in reversed(messages):
+                        if isinstance(m, dict) and m.get("role") == "user":
+                            user_prompt = str(m.get("content") or "")
+                            break
+                    if not user_prompt:
+                        last_m = messages[-1]
+                        user_prompt = str(last_m.get("content") if isinstance(last_m, dict) else last_m or "")
+
+                eff_sys, eff_temp = runner.apply_mode(mode, system, temperature)
+                if messages:
+                    msgs = list(messages)
+                    if eff_sys and not any(isinstance(m, dict) and m.get("role") == "system" for m in msgs):
+                        msgs = [{"role": "system", "content": eff_sys}] + msgs
+                    payload = {k: v for k, v in body.items() if k in ("max_tokens", "temperature", "top_p", "model", "n_predict")}
+                    payload["messages"] = msgs
+                    payload.setdefault("temperature", eff_temp)
+                else:
+                    payload = runner.build_payload(
+                        user_prompt, system=eff_sys, max_tokens=max_tokens,
+                        temperature=eff_temp, model=model_name,
+                    )
+                payload["stream"] = True
+
+                req = urllib.request.Request(
+                    url_base.rstrip("/") + "/v1/chat/completions",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+                    method="POST",
+                )
+                try:
+                    resp_cm = urllib.request.urlopen(req, timeout=300.0)
+                except urllib.error.HTTPError as e:
+                    return self._json({"ok": False, "error": f"HTTP {e.code}"}, 502)
+                except Exception as e:  # noqa: BLE001
+                    return self._json({"ok": False, "error": str(e)}, 502)
+
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+
+                content_parts: list[str] = []
+                finish_reason = None
+                usage: dict[str, Any] = {}
+                timings: dict[str, Any] = {}
+                with resp_cm as resp:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", "replace").strip() if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).strip()
+                        if not line or line.startswith(":") or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except ValueError:
+                            continue
+                        if not isinstance(chunk, dict):
+                            continue
+                        if isinstance(chunk.get("usage"), dict):
+                            usage = chunk["usage"]
+                        if isinstance(chunk.get("timings"), dict):
+                            timings = chunk["timings"]
+                        choices = chunk.get("choices") or []
+                        if choices:
+                            c0 = choices[0] or {}
+                            if c0.get("finish_reason"):
+                                finish_reason = c0.get("finish_reason")
+                            d = c0.get("delta") or {}
+                            delta = str(d.get("content") or "")
+                            r_delta = str(d.get("reasoning_content") or d.get("reasoning") or "")
+                            if delta:
+                                content_parts.append(delta)
+                            if delta or r_delta:
+                                ev = json.dumps({"delta": delta, "reasoning_delta": r_delta}, ensure_ascii=False)
+                                self.wfile.write(f"data: {ev}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+
+                full_content = "".join(content_parts)
+                learn_res = None
+                try:
+                    from . import learn
+                    if full_content and user_prompt:
+                        learn_res = learn.finish_task(
+                            user_prompt,
+                            full_content,
+                            model=str(st.get("model") or model_name),
+                            model_id=str(st.get("model_id") or ""),
+                            finish_reason=finish_reason,
+                            usage=usage or None,
+                            timings=timings or None,
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+                final_payload: dict[str, Any] = {
+                    "done": True,
+                    "content": full_content,
+                    "usage": usage,
+                    "timings": timings,
+                }
+                if learn_res is not None:
+                    final_payload["learn"] = learn_res
+                self.wfile.write(f"data: {json.dumps(final_payload, ensure_ascii=False, default=str)}\n\n".encode("utf-8"))
+                self.wfile.flush()
+                return None
+            if path == "/api/bench":
+                import subprocess
+                from . import benchstore, engines as eng
+
+                e = eng.primary_engine(cfg.get("engine_dir") or None)
+                if not e:
+                    return self._json({"ok": False, "error": "no llama.cpp engine found"}, 400)
+                bench_bin = e.binary("llama-bench")
+                if not bench_bin:
+                    return self._json({"ok": False, "error": "llama-bench not found in engine folder"}, 400)
+                model_query = str(body.get("model") or cfg.get("model") or "").strip()
+                if not model_query:
+                    return self._json({"ok": False, "error": "model is required"}, 400)
+                m, plan = _find_model(cfg, model_query)
+                if not m or not plan:
+                    return self._json({"ok": False, "error": f"model not found: {model_query}"}, 404)
+
+                prompt_tokens = int(body.get("prompt_tokens") or 128)
+                gen_tokens = int(body.get("gen_tokens") or 64)
+                repeat = int(body.get("repeat") or 1)
+                ctx = int(body.get("ctx") or plan.get("ctx_pick") or cfg.get("ctx") or 8192)
+                kv = str(body.get("kv") or plan.get("kv") or cfg.get("kv") or "q8")
+                timeout = float(body.get("timeout") or 60.0)
+
+                cmd = [str(bench_bin), "-m", str(m.path)]
+                placement = plan.get("placement")
+                layers = plan.get("gpu_layers")
+                if placement in ("gpu", "hybrid", "mmap") and layers is not None and plan.get("total_layers"):
+                    cmd += ["-ngl", str(int(layers)), "-fa", "on"]
+                elif placement in ("cpu", "unsupported"):
+                    cmd += ["-ngl", "0"]
+                cmd += ["-p", str(prompt_tokens), "-n", str(gen_tokens), "-r", str(repeat), "-o", "json"]
+
+                try:
+                    proc = subprocess.run(
+                        cmd, env=e.env(), capture_output=True, text=True, errors="replace", timeout=timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    return self._json({"ok": False, "error": f"llama-bench timed out after {timeout}s"}, 504)
+                except OSError as ex:
+                    return self._json({"ok": False, "error": f"could not run llama-bench: {ex}"}, 500)
+
+                raw_out = proc.stdout or ""
+                raw_err = proc.stderr or ""
+                if proc.returncode != 0:
+                    err_msg = (raw_err or raw_out or f"llama-bench exited with {proc.returncode}")[-500:]
+                    return self._json({"ok": False, "error": err_msg, "returncode": proc.returncode}, 500)
+
+                rec = benchstore.parse_bench_output(raw_out)
+                if not rec.get("tests"):
+                    rec = benchstore.parse_bench_output(raw_out + "\n" + raw_err)
+                if not rec.get("tests"):
+                    return self._json({"ok": False, "error": "no benchmark timings found in llama-bench output"}, 500)
+
+                saved = None
+                try:
+                    saved = benchstore.save_benchmark(m.id, ctx, kv, rec)
+                except Exception:  # noqa: BLE001
+                    pass
+                summary = benchstore.summary_lines(rec)
+                return self._json({
+                    "ok": True,
+                    "model": m.id,
+                    "ctx": ctx,
+                    "kv": kv,
+                    "summary": summary,
+                    "record": rec,
+                    "saved": str(saved) if saved else None,
+                })
             return self._json({"error": "not found", "path": path}, 404)
         except (ConnectionError, BrokenPipeError):
             return None  # client disconnected while we were answering

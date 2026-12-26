@@ -4,6 +4,21 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.8.0 — 2026-12-26
+
+Native Windows/Linux App Installers, Real-Time Streaming Chat, Command Palette & Zero-Idle-CPU Performance.
+
+### Added
+
+- **Native Installers & Desktop Integration** (`packaging/setup_win.py`, `packaging/linux/mkpkg.py`, `packaging/linux/raptor.spec`, `.github/workflows/build.yml`):
+  - `RAPTOR-Setup.exe` is now built and attached to every GitHub Release alongside `raptor-windows-x64.exe`, creating Desktop & Start Menu shortcuts pointing to `raptor app` (`WindowStyle = 7`) and launching the Desktop App automatically.
+  - Linux `.deb`, `.rpm`, `.pkg.tar.zst`, and `.tar.gz` packages now install `/usr/share/applications/raptor.desktop` (`Exec=raptor app`, `Terminal=false`) and `/usr/share/icons/hicolor/256x256/apps/raptor.png`.
+- **Real-Time SSE Streaming Chat & Quick Benchmark** (`raptor/dashboard.py`, `raptor/ui.py`):
+  - `POST /api/chat/stream` streams tokens live into the assistant bubble with a **Stop** (`AbortController`) button and real-time `tok/s` updates.
+  - `POST /api/bench` + **Benchmark** buttons in `My Models & PC` and `Engine & System` measure `pp`/`tg` tok/s and save to `benchstore`.
+- **Command Palette (`Ctrl+K` / `Cmd+K`) & Zero-Idle-CPU Polling** (`raptor/ui.py`, `raptor/app.py`):
+  - `Ctrl+K` modal palette + `Ctrl+1..6` view shortcuts; pauses background polling when `document.hidden` is `true` for 0% idle CPU; hides the Windows helper console window when launched as a GUI app.
+
 ## 2.7.0 — 2026-12-26
 
 Lightweight Native Desktop App for Linux & Windows (`raptor app` / default launch).

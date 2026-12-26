@@ -68,7 +68,8 @@ def _create_shortcuts(target: Path) -> list[str]:
         "    $p = Join-Path $d 'RAPTOR.lnk'; "
         "    $s = $w.CreateShortcut($p); "
         "    $s.TargetPath = $t; "
-        "    $s.Arguments = 'shell'; "
+        "    $s.Arguments = 'app'; "
+        "    $s.WindowStyle = 7; "
         "    $s.WorkingDirectory = $env:USERPROFILE; "
         "    $s.Description = 'RAPTOR - Local AI Cockpit'; "
         "    $s.IconLocation = \"$t,0\"; "
@@ -134,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             ans = input("  Press Enter to launch RAPTOR now (or type 'q' to exit): ").strip().lower()
             if ans not in ("q", "quit", "exit", "n", "no"):
-                subprocess.Popen([str(target), "shell"], cwd=str(Path.home()))
+                subprocess.Popen([str(target), "app"], cwd=str(Path.home()))
         except (EOFError, KeyboardInterrupt):
             pass
     return 0
