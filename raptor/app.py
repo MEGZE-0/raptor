@@ -72,6 +72,10 @@ def _ps_quote(value: str | Path) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def ensure_windows_shortcuts() -> bool:
     """Best-effort, non-blocking Windows shortcut & local-exe setup on first launch.
 
@@ -80,7 +84,7 @@ def ensure_windows_shortcuts() -> bool:
     ``%LOCALAPPDATA%\\Programs\\raptor\\raptor.exe`` if missing and create
     Desktop and Start Menu shortcuts pointing to ``raptor.exe app``.
     """
-    if os.name != "nt" or not getattr(sys, "frozen", False):
+    if not _is_windows() or not getattr(sys, "frozen", False):
         return False
     try:
         user_profile = Path(os.environ.get("USERPROFILE") or Path.home())

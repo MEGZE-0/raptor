@@ -391,7 +391,7 @@ _DRIVE_PRUNE_DIRS = frozenset({
 })
 
 _NON_MODEL_PATH_PARTS = frozenset({
-    ".local", ".hermes", ".config", ".cache", "appdata", "programdata",
+    ".local", ".hermes", ".config", ".cache", "programdata",
     "checkpoints", "hf_cache", "voices", "wakewords", "cutout-models",
     "adapters", "loras", "site-packages", "node_modules", ".venv", "venv",
     "__pycache__", ".git",

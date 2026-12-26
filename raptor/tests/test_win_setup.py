@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import types
-from pathlib import Path, PosixPath
+from pathlib import Path
 
 import pytest
 
@@ -173,7 +173,7 @@ def test_ensure_windows_shortcuts_noop_on_linux(monkeypatch):
 
 
 def test_ensure_windows_shortcuts_noop_when_not_frozen(monkeypatch):
-    monkeypatch.setattr(app.os, "name", "nt")
+    monkeypatch.setattr(app, "_is_windows", lambda: True)
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     assert app.ensure_windows_shortcuts() is False
 
@@ -185,8 +185,7 @@ def test_ensure_windows_shortcuts_skips_when_shortcut_exists(monkeypatch, tmp_pa
     monkeypatch.setenv("USERPROFILE", str(profile))
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("LOCALAPPDATA", str(localapp))
-    monkeypatch.setattr(app, "Path", PosixPath)
-    monkeypatch.setattr(app.os, "name", "nt")
+    monkeypatch.setattr(app, "_is_windows", lambda: True)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
 
     start_lnk = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "RAPTOR.lnk"
@@ -212,8 +211,7 @@ def test_ensure_windows_shortcuts_copies_exe_and_creates_shortcuts(monkeypatch, 
     monkeypatch.setenv("USERPROFILE", str(profile))
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("LOCALAPPDATA", str(localapp))
-    monkeypatch.setattr(app, "Path", PosixPath)
-    monkeypatch.setattr(app.os, "name", "nt")
+    monkeypatch.setattr(app, "_is_windows", lambda: True)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(downloaded_exe))
 
@@ -243,8 +241,7 @@ def test_ensure_windows_shortcuts_never_raises(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "User"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppDataRoaming"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
-    monkeypatch.setattr(app, "Path", PosixPath)
-    monkeypatch.setattr(app.os, "name", "nt")
+    monkeypatch.setattr(app, "_is_windows", lambda: True)
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(app.subprocess, "Popen", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("boom")))
 
