@@ -89,6 +89,8 @@ def _ranked_local_models(
     """Return local models paired with their plans, sorted highest score first."""
     rows: list[tuple[Any, dict[str, Any]]] = []
     for m in _models():
+        if (getattr(m, "size_gib", 0) or 0) <= 0.05:
+            continue
         if categories and m.category not in categories:
             continue
         if gguf_only and m.kind != "gguf":
@@ -3402,7 +3404,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rc = fn(args, cfg)
         rc_int = int(rc) if isinstance(rc, int) else 0
-        if no_args and _owns_console() and sys.stdin and sys.stdin.isatty():
+        if no_args and sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty() and os.environ.get("RAPTOR_NO_SHELL") != "1":
             return cmd_shell(argparse.Namespace(_from_home=True), load_config())
         return rc_int
     except BrokenPipeError:
