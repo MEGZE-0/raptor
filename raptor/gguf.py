@@ -192,14 +192,15 @@ def read_metadata(path: str | Path, max_kv: int = 100_000) -> dict:
         "embedding_length": None,
         "head_count": None,
         "head_count_kv": None,
+        "feed_forward_length": None,
         "tokenizer": out.get("tokenizer.ggml.model", ""),
         "description": out.get("general.description", ""),
         "size_label": out.get("general.size_label", ""),
     }
     if arch:
         for key in ("context_length", "block_count", "expert_count", "expert_used_count",
-                    "embedding_length", "head_count", "head_count_kv", "parameter_count",
-                    "file_type", "vocab_size"):
+                    "embedding_length", "head_count", "head_count_kv", "feed_forward_length",
+                    "parameter_count", "file_type", "vocab_size"):
             v = out.get(f"{arch}.{key}")
             if v is not None:
                 if key == "file_type":
@@ -232,6 +233,9 @@ class ModelInfo:
     experts_active: int | None = None
     params: int | None = None
     embedding_length: int | None = None
+    head_count: int | None = None
+    head_count_kv: int | None = None
+    feed_forward_length: int | None = None
     special: str | None = None   # finetune | runner | companion | drafter | nvfp4 | kinetrex
     family: str = "?"
     folder: str = ""
@@ -254,6 +258,10 @@ class ModelInfo:
         if self.quant:
             return self.quant
         return "FP16/BF16" if self.kind == "safetensors" else "—"
+
+    @property
+    def is_moe(self) -> bool:
+        return bool(self.experts and self.experts > 1)
 
 
 def _guess_quant(filename: str, meta: dict | None) -> str:
@@ -505,6 +513,8 @@ def _collect_models_from_files(
             layers=(meta or {}).get("block_count"), experts=(meta or {}).get("expert_count"),
             experts_active=(meta or {}).get("expert_used_count"),
             params=(meta or {}).get("params"), embedding_length=(meta or {}).get("embedding_length"),
+            head_count=(meta or {}).get("head_count"), head_count_kv=(meta or {}).get("head_count_kv"),
+            feed_forward_length=(meta or {}).get("feed_forward_length"),
             special=special, family=family, folder=primary.parent.name,
             mtime=st_mtime,
         ))

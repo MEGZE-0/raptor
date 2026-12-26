@@ -20,8 +20,11 @@ from .sysprobe import Profile
 MIB = 1 << 20
 GIB = 1024.0  # MiB
 
-KV_BYTES = {"f16": 2.0, "q8": 1.0625, "q8_0": 1.0625, "lowloss": 0.8, "q5": 0.6875, "q4": 0.5625}
-KV_ALIASES = {"q8_0": "q8", "f16": "f16", "q8": "q8", "lowloss": "lowloss", "q5": "q5", "q4": "q4", "q4_0": "q4"}
+KV_BYTES = {"f16": 2.0, "q8": 1.0625, "q8_0": 1.0625, "q8_q4": 0.78, "lowloss": 0.8, "q5": 0.6875, "q4": 0.5625}
+KV_ALIASES = {
+    "q8_0": "q8", "f16": "f16", "q8": "q8", "q8_q4": "q8_q4", "q8_0_q4_0": "q8_q4",
+    "lowloss": "lowloss", "q5": "q5", "q4": "q4", "q4_0": "q4",
+}
 
 _QUANT_BYTES_PER_PARAM = [
     ("IQ3_XXS", 0.26), ("IQ3_XS", 0.30), ("IQ3_S", 0.36), ("IQ3_M", 0.42),
@@ -82,11 +85,9 @@ def kv_mb(m: ModelInfo, ctx: int, kv: str = "q8") -> float:
     bpe = KV_BYTES[_norm_kv(kv)]
     layers = m.layers or 32
     emb = m.embedding_length
-    # head_count / head_count_kv are not stored on ModelInfo; derive typical GQA from params
-    if emb:
-        # typical modern models: head_dim 128; kv heads often 1/4..1/8 of attention heads
-        kv_heads = 8 if emb <= 4096 else 8
-        head_dim = 128
+    if emb or (m.head_count_kv and m.head_count_kv > 0):
+        kv_heads = m.head_count_kv if (m.head_count_kv and m.head_count_kv > 0) else 8
+        head_dim = (emb // m.head_count) if (emb and m.head_count and m.head_count > 0) else 128
         per_token = 2 * layers * kv_heads * head_dim * bpe
     else:
         per_token = layers * 1024 * bpe
@@ -100,7 +101,11 @@ def usable_vram_mb(p: Profile) -> float:
     if g and g.unified:
         # Apple unified memory: models can use roughly 65% of RAM as GPU-wired memory
         return max(0.0, p.ram_total_mb * 0.65)
-    return p.vram_mb * 0.93 - 160  # driver + desktop reserve
+    total_usable = max(0.0, p.vram_mb * 0.93 - 160)  # driver + desktop reserve
+    if g and g.free_mb is not None and g.free_mb >= 0:
+        free_usable = max(0.0, g.free_mb * 0.95 - 120)
+        return min(total_usable, free_usable)
+    return total_usable
 
 
 def ram_budget_mb(p: Profile) -> float:
@@ -230,9 +235,72 @@ def _choose_ctx(m: ModelInfo, p: Profile, prefer: int, kv: str, buf_mb: float,
     return pick, gpu_opts
 
 
+def _kv_flags(kv: str) -> list[str]:
+    if kv == "q8_q4":
+        return ["-ctk q8_0", "-ctv q4_0"]
+    return [f"-ctk {kv}", f"-ctv {kv}"]
+
+
+def tune_runtime_flags(m: ModelInfo, p: Profile, placement: str, usable_mb: float,
+                       ram_part_gib: float = 0.0) -> list[str]:
+    """Return tuned CPU thread, batch-size, and memory-mapping flags for the hardware tier."""
+    flags: list[str] = []
+    cores = p.cpu_cores if (p.cpu_cores and p.cpu_cores > 0) else max(1, (p.cpu_threads or 1) // 2 or 1)
+    threads = max(cores, p.cpu_threads or cores)
+    flags.append(f"-t {cores}")
+    flags.append(f"-tb {threads}")
+    if usable_mb <= 4096:
+        flags.extend(["-b 512", "-ub 128"])
+    elif usable_mb <= 6144:
+        flags.extend(["-b 1024", "-ub 256"])
+    else:
+        flags.extend(["-b 2048", "-ub 512"])
+    if placement == "hybrid" and ram_part_gib > 0:
+        budget_mb = ram_budget_mb(p)
+        if budget_mb > 0 and ram_part_gib * 1024.0 <= budget_mb * 0.85:
+            flags.append("--no-mmap")
+    return flags
+
+
+def find_drafter(target: ModelInfo, models: list[ModelInfo], p: Profile, headroom_mb: float) -> ModelInfo | None:
+    """Find a compatible speculative-decoding draft model that fits in remaining VRAM headroom."""
+    if not models or headroom_mb <= 0:
+        return None
+    if target.special in ("companion", "drafter", "runner") or target.category in ("companion", "image", "video", "speech", "embedding"):
+        return None
+    target_fam = (target.family or "?").upper()
+    target_arch = (target.arch or "").lower()
+    candidates: list[tuple[int, float, ModelInfo]] = []
+    for cand in models:
+        if cand.path == target.path or cand.kind != "gguf" or cand.special == "companion":
+            continue
+        if cand.size_gib * 1024.0 + 128.0 > headroom_mb:
+            continue
+        c_fam = (cand.family or "?").upper()
+        c_arch = (cand.arch or "").lower()
+        same_family = (target_fam != "?" and c_fam == target_fam) or (
+            target_arch and c_arch and (target_arch == c_arch or target_arch.rstrip("0123456789") == c_arch.rstrip("0123456789"))
+        )
+        if cand.special == "drafter":
+            if same_family or target_fam == "?":
+                candidates.append((0, cand.size_gib, cand))
+            continue
+        if cand.category in ("llm", "security") and cand.special is None:
+            if est_total_params_b(cand) <= 1.75 and cand.size_gib < target.size_gib * 0.5:
+                if same_family:
+                    candidates.append((1, cand.size_gib, cand))
+                elif target_fam == "?":
+                    candidates.append((2, cand.size_gib, cand))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], -x[1]))
+    return candidates[0][2]
+
+
 def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8",
                    parallel: int = 1, disk_bw_gbs: float | None = None,
-                   measured: dict[str, Any] | None = None) -> dict[str, Any]:
+                   measured: dict[str, Any] | None = None,
+                   models: list[ModelInfo] | None = None) -> dict[str, Any]:
     """Return a full placement plan dict.
 
     This is the pure/deterministic core. `plan_model()` adds the measured
@@ -258,7 +326,7 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
         "kv_gib_at_ctx": round(kv_mb(m, ctx_pref, kv) * slots / 1024, 2), "compute_gib": round(buf_mb / 1024, 2),
         "ctx_pick": ctx_pref, "ctx_gpu_fits": [], "speed_label": "—", "speed_low": None, "speed_high": None,
         "speed_source": "estimate", "measured": None, "parallel": slots,
-        "note": "", "flags": [], "estimated": True,
+        "draft_model": None, "note": "", "flags": [], "estimated": True,
     }
 
     # --- non-chat special categories
@@ -365,18 +433,34 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
     gpu_layers = layers if placement == "gpu" else max(0, min(layers, int(math.floor(layers * gpu_frac))))
     spill_gib = (ram_part + disk_part) / 1024
 
-    flags = []
+    flags: list[str] = []
+    kv_flags = _kv_flags(kv)
     if placement == "gpu":
-        flags = [f"-ngl {layers}", f"-c {ctx_pick}", "-fa on", f"-ctk {kv}", f"-ctv {kv}"]
+        flags = [f"-ngl {layers}", f"-c {ctx_pick}", "-fa on", *kv_flags]
     elif placement in ("hybrid", "mmap"):
-        flags = [f"-ngl {gpu_layers}", f"-c {ctx_pick}", "-fa on", f"-ctk {kv}", f"-ctv {kv}"]
+        if placement == "hybrid" and is_moe(m):
+            attn_mb = size_mb * min(0.25, max(0.08, active_fraction(m)))
+            if attn_mb + kvm + buf_mb <= usable:
+                gpu_layers = layers
+        flags = [f"-ngl {gpu_layers}", f"-c {ctx_pick}", "-fa on", *kv_flags]
         if is_moe(m):
-            n_cpu = max(1, min(layers, int(round(layers * (1 - gpu_frac)))))
-            flags.append(f"--n-cpu-moe {n_cpu}")
+            if placement == "hybrid" and gpu_layers == layers:
+                flags.append("-ot .ffn_.*_exps.=CPU")
+            else:
+                n_cpu = max(1, min(layers, int(round(layers * (1 - gpu_frac)))))
+                flags.append(f"--n-cpu-moe {n_cpu}")
         if placement == "mmap":
             flags.append("--load-mode mmap")
     elif placement == "cpu":
-        flags = [f"-c {ctx_pick}", "-fa on", f"-ctk {kv}", f"-ctv {kv}"]
+        flags = [f"-c {ctx_pick}", "-fa on", *kv_flags]
+
+    flags.extend(tune_runtime_flags(m, p, placement, usable, ram_part_gib=ram_part / 1024.0))
+
+    draft_model = None
+    if placement == "gpu" and models:
+        drafter = find_drafter(m, models, p, max(0.0, usable - need_mb))
+        if drafter:
+            draft_model = drafter.path
 
     sp = _plan_estimate_speed(m, p, gpu_part, ram_part, disk_part, size_mb, disk_bw=disk_bw_gbs)
     speed_label = sp[2] if sp else "—"
@@ -403,7 +487,7 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
         gpu_part_gib=round(gpu_part / 1024, 2), ram_part_gib=round(ram_part / 1024, 2),
         disk_part_gib=round(disk_part / 1024, 2), spill_gib=round(spill_gib, 2),
         speed_label=speed_label, speed_low=sp[0] if sp else None, speed_high=sp[1] if sp else None,
-        speed_source="estimate", note=note.strip(), flags=flags,
+        speed_source="estimate", draft_model=draft_model, note=note.strip(), flags=flags,
     )
     if measured:
         apply_measured(out, measured)
@@ -602,7 +686,8 @@ def score_plan(plan: dict[str, Any], category: str = "llm", size_gib: float = 0.
 
 
 def plan_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8",
-               parallel: int = 1, use_measured: bool = True) -> dict[str, Any]:
+               parallel: int = 1, use_measured: bool = True,
+               models: list[ModelInfo] | None = None) -> dict[str, Any]:
     """Plan a model using measured data when available.
 
     * disk read bandwidth from a fresh `raptor doctor --disk` probe for the model volume
@@ -616,7 +701,7 @@ def plan_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "q8",
             disk_bw = diskbench.lookup_for(p.disk_path)
         except Exception:  # noqa: BLE001
             disk_bw = None
-    pl = plan_for_model(m, p, ctx, kvn, parallel=parallel, disk_bw_gbs=disk_bw)
+    pl = plan_for_model(m, p, ctx, kvn, parallel=parallel, disk_bw_gbs=disk_bw, models=models)
     if use_measured:
         try:
             from . import benchstore

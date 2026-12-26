@@ -393,15 +393,37 @@ class Handler(BaseHTTPRequestHandler):
                     if not e:
                         return self._json({"ok": False, "error": "no llama-server engine found"}, 400)
                     ctx = int(body.get("ctx") or cfg.get("ctx") or 8192)
-                    if body.get("kv"):
-                        plan["kv"] = body["kv"]
-                    plan2 = plan
-                    if ctx != plan.get("ctx_pick"):
+                    kv_req = body.get("kv")
+                    if kv_req:
+                        plan["kv"] = kv_req
+                    plan2 = dict(plan)
+                    if ctx != plan.get("ctx_pick") or kv_req:
                         from .planner import plan_model
                         plan2 = plan_model(m, _profile(), ctx, plan.get("kv") or cfg.get("kv"),
                                            parallel=int(cfg.get("parallel") or 1))
-                    st = srv.start(e.dir, plan2, cfg, port=int(body.get("port") or cfg.get("port") or 8080),
-                                   ctx=ctx, wait=False)
+                    turbo_profile = body.get("turbo_profile")
+                    if turbo_profile in ("auto", "speed", "smart", "max-ctx"):
+                        plan2["turbo_profile"] = turbo_profile
+                    flash_attn = body.get("flash_attn")
+                    flags = list(plan2.get("flags") or [])
+                    if flash_attn is False:
+                        flags = [f for f in flags if f not in ("-fa", "--flash-attn")]
+                    elif flash_attn is True and "-fa" not in flags and "--flash-attn" not in flags:
+                        flags.append("-fa")
+                    plan2["flags"] = flags
+                    draft_model = body.get("draft_model")
+                    if isinstance(draft_model, str) and draft_model.strip():
+                        plan2["draft_model"] = draft_model.strip()
+                    start_kw: dict[str, Any] = {
+                        "port": int(body.get("port") or cfg.get("port") or 8080),
+                        "ctx": ctx,
+                        "wait": False,
+                    }
+                    if plan2.get("draft_model"):
+                        import inspect
+                        if "draft_model" in inspect.signature(srv.start).parameters:
+                            start_kw["draft_model"] = plan2["draft_model"]
+                    st = srv.start(e.dir, plan2, cfg, **start_kw)
                 return self._json(st)
             if path == "/api/server/stop":
                 from . import server as srv
@@ -554,7 +576,7 @@ input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);bo
  </div>
 
  <div class="card span12"><h2>My Local Models <span class="sub" id="mcount"></span></h2>
-  <div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="filter local models…" style="flex:1;min-width:180px" oninput="renderModels()"><select id="ctxsel" onchange="loadModels()"><option value="4096">ctx 4096</option><option value="8192" selected>ctx 8192</option><option value="16384">ctx 16384</option><option value="32768">ctx 32768</option></select><select id="kvsel" onchange="loadModels()"><option value="q8" selected>KV q8</option><option value="f16">KV f16</option><option value="q4">KV q4</option></select></div>
+  <div class="row" style="margin-bottom:8px"><input id="mfilter" placeholder="filter local models…" style="flex:1;min-width:180px" oninput="renderModels()"><select id="turbosel" title="Turbo preset"><option value="auto" selected>Turbo: auto</option><option value="speed">Turbo: speed</option><option value="smart">Turbo: smart</option><option value="max-ctx">Turbo: max-ctx</option></select><select id="ctxsel" onchange="loadModels()"><option value="4096">ctx 4096</option><option value="8192" selected>ctx 8192</option><option value="16384">ctx 16384</option><option value="32768">ctx 32768</option></select><select id="kvsel" onchange="loadModels()"><option value="q8" selected>KV q8</option><option value="q8_q4">KV q8_q4</option><option value="f16">KV f16</option><option value="q4">KV q4</option></select><label class="sub" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="facheck" checked> Flash Attn</label><input id="draftinp" placeholder="Draft model (optional)" style="min-width:160px"></div>
   <div class="tablewrap"><table><thead><tr><th>Score /100</th><th>Rating</th><th>Model</th><th>Location</th><th>Size</th><th>Good For</th><th>Speed</th><th>Why</th><th></th></tr></thead><tbody id="mbody"></tbody></table></div></div>
 
  <div class="card span8"><h2>PC Health Check</h2><div class="row" style="margin-bottom:8px"><button class="act" onclick="runDoctor(false)">Run Full Check</button><button class="act" onclick="runDoctor(true)">Quick Check</button><span class="sub" id="docsum"></span></div><div id="doc"></div></div>
@@ -591,7 +613,7 @@ function launchBestModel(){if(LAST.best&&LAST.best.path)srvStart(LAST.best.path)
 async function scanFullPC(){const btn=$('scanBtn');const prev=btn.textContent;btn.disabled=true;btn.textContent='Scanning drives…';try{const r=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});btn.textContent=`Found ${r.count} model(s)`;await loadModels();setTimeout(()=>{btn.textContent=prev;btn.disabled=false},2500)}catch(e){alert('Scan failed: '+e.message);btn.textContent=prev;btn.disabled=false}}
 async function loadModels(){try{const ctx=$('ctxsel').value,kv=$('kvsel').value;const d=await api('/api/models?ctx='+ctx+'&kv='+kv);LAST.models=d.models;$('mcount').textContent=d.count+' models';renderHero();renderModels()}catch(e){$('mbody').innerHTML='<tr><td colspan="9" class="fail">'+esc(e.message)+'</td></tr>'}}
 function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=[...LAST.models].filter(m=>!q||(m.name+' '+m.category+' '+(m.purpose_plain||'')+' '+(m.rating||'')+' '+m.folder+' '+(m.path||'')+' '+m.placement).toLowerCase().includes(q)).sort((a,b)=>(b.score||0)-(a.score||0));$('mbody').innerHTML=rows.map(m=>`<tr><td class="mono">${scoreBar(m.score)}</td><td>${ratingPill(m.rating)}</td><td><b>${esc(m.name)}</b><div class="sub">${esc(m.folder||'')}</div></td><td class="mono sub" style="max-width:260px;word-break:break-all">${esc(m.path||'')}</td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${esc(m.purpose_plain||m.category||'General Chat')}</td><td>${esc(m.speed_plain||m.speed_label||'—')}</td><td class="sub" style="max-width:300px">${esc(m.plain_reason||m.verdict||'')}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${m.path.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Launch</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="sub">No local models found. Use Scan Full PC or Hugging Face Finder above.</td></tr>'}
-async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value;$('srvbox').innerHTML='<span class="warn">starting '+esc(path.split(/[\\/]/).pop())+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value,turbo_profile=$('turbosel').value,flash_attn=$('facheck').checked,draft_model=($('draftinp').value||'').trim()||null;$('srvbox').innerHTML='<span class="warn">starting '+esc(path.split(/[\\/]/).pop())+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv,turbo_profile:turbo_profile,flash_attn:flash_attn,draft_model:draft_model})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
 async function srvStop(){try{await api('/api/server/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setTimeout(loadStatus,400)}catch(e){alert(e.message)}}
 async function ramClean(dry){try{$('rammsg').textContent=dry?'previewing…':'freeing up memory…';const r=await api('/api/ram/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:dry})});const rep=r.report;const plan=rep.plan;
  if(dry){$('rammsg').textContent='Would trim '+(plan?plan.trim.length:0)+' apps (~'+(plan?plan.planned_mib:0)+' MiB). Nothing was changed.'}

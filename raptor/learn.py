@@ -801,11 +801,25 @@ def heuristic_lesson(quality: dict[str, Any] | Any) -> dict[str, Any] | None:
 
 # ---------------------------------------------------------------- playbook injection / refinement
 
-def select_skills(playbook: dict[str, Any], max_skills: int = 24, max_chars: int = 1400) -> list[dict[str, Any]]:
-    """Pick skills (highest confidence first) that fit inside the prompt character budget."""
+def select_skills(playbook: dict[str, Any], max_skills: int = 24, max_chars: int = 1400,
+                  prompt: str = "") -> list[dict[str, Any]]:
+    """Pick skills (topic-relevant first when prompt is given, then highest confidence) within budget."""
     skills = list(playbook.get("skills") or [])
-    skills.sort(key=lambda s: (-float(s.get("confidence") or 0), -int(s.get("hits") or 1),
-                               float(s.get("created") or 0)))
+    p_keys = set(_topic_keys(prompt)) if prompt else set()
+
+    def _rank_key(s: dict[str, Any]) -> tuple[int, float, int, float]:
+        overlap = 0
+        if p_keys:
+            sk_text = " ".join([
+                str(s.get("name") or ""),
+                str(s.get("instruction") or ""),
+                " ".join(str(t) for t in (s.get("tags") or [])),
+            ])
+            overlap = len(p_keys & set(_topic_keys(sk_text)))
+        return (-overlap, -float(s.get("confidence") or 0), -int(s.get("hits") or 1),
+                float(s.get("created") or 0))
+
+    skills.sort(key=_rank_key)
     picked: list[dict[str, Any]] = []
     budget = max(120, int(max_chars))
     used = len(HEADER_TMPL.format(version=playbook.get("version") or 0))
@@ -834,14 +848,14 @@ def render_system(base_system: str | None, version: int, selected: list[dict[str
 
 
 def system_for(base_system: str | None, playbook: dict[str, Any], max_skills: int = 24,
-               max_chars: int = 1400) -> tuple[str, list[dict[str, Any]]]:
-    selected = select_skills(playbook, max_skills, max_chars)
+               max_chars: int = 1400, prompt: str = "") -> tuple[str, list[dict[str, Any]]]:
+    selected = select_skills(playbook, max_skills, max_chars, prompt=prompt)
     return render_system(base_system, int(playbook.get("version") or 0), selected), selected
 
 
 def refine_system(base_system: str | None, playbook: dict[str, Any], max_skills: int = 24,
-                  max_chars: int = 1400) -> tuple[str, list[dict[str, Any]]]:
-    sys_text, selected = system_for(base_system, playbook, max_skills, max_chars)
+                  max_chars: int = 1400, prompt: str = "") -> tuple[str, list[dict[str, Any]]]:
+    sys_text, selected = system_for(base_system, playbook, max_skills, max_chars, prompt=prompt)
     return (sys_text + "\n\n" + REFINE_DIRECTIVE) if sys_text else REFINE_DIRECTIVE, selected
 
 

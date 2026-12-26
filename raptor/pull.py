@@ -647,22 +647,145 @@ def is_uncensored_hf(repo_id: str, tags: list[str] | None = None) -> bool:
     )
 
 
-def _pick_hf_quant(siblings: list[str] | None) -> str:
-    """Pick the most representative GGUF quant available in siblings (prefer Q4_K_M)."""
-    files = [str(s) for s in (siblings or []) if str(s).lower().endswith(".gguf")]
-    for pat in ("q4_k_m", "mxfp4", "iq4_xs", "q4_k_s", "q4_0", "q5_k_m", "q8_0", "bf16", "f16"):
-        for f in files:
-            if pat in f.lower() and "mmproj" not in f.lower():
-                return pat.upper()
-    return "Q4_K_M"
+QUANT_PRIORITY = ("Q6_K", "Q5_K_M", "Q4_K_M", "IQ4_XS", "IQ3_M", "Q4_K_S", "Q4_0", "MXFP4", "Q8_0", "BF16", "F16")
+
+_FAMILY_PATTERNS = (
+    "qwen3", "qwen2.5", "qwen2", "qwen",
+    "llama-3.2", "llama-3.1", "llama-3", "llama3", "llama",
+    "gemma-3", "gemma-2", "gemma",
+    "deepseek", "phi-4", "phi-3", "mistral", "smollm",
+)
+
+
+def _model_family(name: str) -> str:
+    low = (name or "").lower()
+    for fam in _FAMILY_PATTERNS:
+        if fam in low:
+            return fam
+    toks = re.findall(r"[a-z0-9]+", low)
+    return toks[0] if toks else ""
+
+
+def _extract_params_b(name: str, params_val: Any = None) -> float | None:
+    if isinstance(params_val, (int, float)) and params_val > 0:
+        return float(params_val) / 1e9 if params_val > 1e6 else float(params_val)
+    m = _PARAM_RE.search(name or "")
+    return float(m.group(1)) if m else None
+
+
+def choose_best_quant(files: list[Any] | None, vram_mb: float | None = None,
+                      ram_mb: float | None = None) -> str:
+    """Pick the highest-intelligence GGUF quant that fits 100% in VRAM when known.
+
+    `files` may contain filename strings or dicts with `rfilename`/`path` and optional `size` (bytes).
+    Intelligence order: Q6_K > Q5_K_M > Q4_K_M > IQ4_XS > IQ3_M > ...
+    """
+    from .planner import bytes_per_param
+
+    entries: list[tuple[str, int | None]] = []
+    for item in (files or []):
+        if isinstance(item, dict):
+            fn = str(item.get("rfilename") or item.get("path") or item.get("name") or "")
+            sz = item.get("size")
+            size_bytes = int(sz) if isinstance(sz, (int, float)) and sz > 0 else None
+        else:
+            fn = str(item)
+            size_bytes = None
+        if fn.lower().endswith(".gguf") and "mmproj" not in fn.lower():
+            entries.append((fn, size_bytes))
+
+    available: list[tuple[str, str, float | None]] = []
+    for q in QUANT_PRIORITY:
+        ql = q.lower()
+        for fn, sz in entries:
+            if ql in fn.lower():
+                est_mb: float | None = None
+                if sz is not None:
+                    est_mb = sz / MIB
+                else:
+                    pb = _extract_params_b(fn)
+                    if pb is not None:
+                        est_mb = pb * bytes_per_param(q) * 1.04 * 1024.0
+                available.append((q, fn, est_mb))
+                break
+
+    if not available:
+        return "Q4_K_M"
+
+    if vram_mb is not None and vram_mb > 0:
+        # 15% headroom for KV cache + runtime buffers
+        vram_cap = float(vram_mb) * 0.85
+        for q, _, est_mb in available:
+            if est_mb is not None and est_mb <= vram_cap:
+                return q
+        # If none fit 100% in VRAM, check total VRAM + RAM if provided, else smallest quant
+        if ram_mb is not None and ram_mb > 0:
+            total_cap = (float(vram_mb) + float(ram_mb)) * 0.85
+            for q, _, est_mb in available:
+                if est_mb is not None and est_mb <= total_cap:
+                    return q
+        # Return smallest available quant (last in intelligence/size order)
+        sized = [(est_mb, q) for q, _, est_mb in available if est_mb is not None]
+        if sized:
+            return min(sized, key=lambda x: x[0])[1]
+
+    # No VRAM constraint known: prefer Q4_K_M if available, else highest priority present
+    for q, _, _ in available:
+        if q == "Q4_K_M":
+            return q
+    return available[0][0]
+
+
+def recommend_draft_pair(target_name: str, local_models: list[Any]) -> dict[str, Any] | None:
+    """Suggest a compatible small same-family drafter (0.5B-1.7B) from local_models."""
+    target_fam = _model_family(target_name)
+    if not target_fam:
+        return None
+    target_low = (target_name or "").lower()
+    candidates: list[tuple[int, float, dict[str, Any]]] = []
+    for m in (local_models or []):
+        if isinstance(m, dict):
+            name = str(m.get("name") or "")
+            path = str(m.get("path") or "")
+            params_val = m.get("params")
+            special = str(m.get("special") or "")
+            cat = str(m.get("category") or "llm")
+        else:
+            name = str(getattr(m, "name", "") or "")
+            path = str(getattr(m, "path", "") or "")
+            params_val = getattr(m, "params", None)
+            special = str(getattr(m, "special", "") or "")
+            cat = str(getattr(m, "category", "llm") or "llm")
+        if not name or name.lower() == target_low:
+            continue
+        if cat not in ("llm", "coding", "reasoning", "chat"):
+            continue
+        if _model_family(name) != target_fam:
+            continue
+        pb = _extract_params_b(name, params_val)
+        if pb is None or not (0.4 <= pb <= 1.8):
+            continue
+        is_drafter = 1 if (special == "drafter" or "draft" in name.lower()) else 0
+        candidates.append((is_drafter, -pb, {"name": name, "path": path, "params_b": round(pb, 2), "family": target_fam}))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (-x[0], -x[1]))
+    return candidates[0][2]
+
+
+def _pick_hf_quant(siblings: list[Any] | None, vram_mb: float | None = None,
+                   ram_mb: float | None = None) -> str:
+    """Pick the best GGUF quant available in siblings (VRAM-aware when vram_mb is given)."""
+    return choose_best_quant(siblings, vram_mb=vram_mb, ram_mb=ram_mb)
 
 
 def estimate_hf_model_specs(repo_id: str, gguf_meta: dict[str, Any] | None = None,
-                            siblings: list[str] | None = None) -> dict[str, Any]:
+                            siblings: list[Any] | None = None,
+                            vram_mb: float | None = None, ram_mb: float | None = None) -> dict[str, Any]:
     """Estimate parameter count (billions), active params, quant and GGUF size in GiB."""
     from .planner import bytes_per_param
 
-    quant = _pick_hf_quant(siblings)
+    quant = _pick_hf_quant(siblings, vram_mb=vram_mb, ram_mb=ram_mb)
     bpp = bytes_per_param(quant)
     m_p = _PARAM_RE.search(repo_id)
     params_b = float(m_p.group(1)) if m_p else None
@@ -712,7 +835,12 @@ def assess_hf_compatibility(item: dict[str, Any], profile: Any | None = None,
     gguf_meta = item.get("gguf") if isinstance(item.get("gguf"), dict) else None
 
     cat = categorize_hf_model(repo_id, tags, pt, siblings)
-    specs = estimate_hf_model_specs(repo_id, gguf_meta, siblings)
+    raw_siblings = item.get("siblings") or siblings
+    specs = estimate_hf_model_specs(
+        repo_id, gguf_meta, raw_siblings,
+        vram_mb=getattr(prof, "vram_mb", None),
+        ram_mb=getattr(prof, "ram_available_mb", None),
+    )
     size_gib = float(specs["est_size_gb"])
     params_b = specs["params_b"]
     active_b = specs["active_b"]

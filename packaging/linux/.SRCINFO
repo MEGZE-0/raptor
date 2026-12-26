@@ -1,6 +1,6 @@
 pkgbase = raptor
 	pkgdesc = RAPTOR (raptor) - local AI cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)
-	pkgver = 2.4.0
+	pkgver = 2.5.0
 	pkgrel = 1
 	url = https://github.com/OWNER/raptor
 	arch = x86_64

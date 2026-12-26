@@ -14,7 +14,7 @@
 # you fork or move the project.
 
 pkgname=raptor
-pkgver=2.4.0
+pkgver=2.5.0
 _pkgrel=1
 pkgrel=$_pkgrel
 pkgdesc="RAPTOR (raptor) - local AI cockpit for llama.cpp (fit planner, RAM tools, doctor, chat, dashboard)"

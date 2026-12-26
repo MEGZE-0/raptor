@@ -35,8 +35,13 @@ try:
 except Exception:  # pragma: no cover
     psutil = None
 
-_FLAGS_WITH_VALUE = {"--load-mode", "--n-cpu-moe", "--parallel", "--mmproj", "--mmproj-url", "--flash-attn",
-                     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template", "--lora"}
+_FLAGS_WITH_VALUE = {
+    "--load-mode", "--n-cpu-moe", "--parallel", "--mmproj", "--mmproj-url", "--flash-attn",
+    "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template", "--lora",
+    "-ot", "--override-tensor", "-b", "--batch-size", "-ub", "--ubatch-size",
+    "-t", "--threads", "-tb", "--threads-batch", "--model-draft", "-ngld",
+    "--draft-max", "--draft-min", "--draft-p-min",
+}
 
 
 def state_path() -> Path:
@@ -86,14 +91,24 @@ def rotate_serve_key() -> str:
 
 def _kv_choice(kv: str | None) -> str:
     kv = (kv or "q8").lower()
-    return {"f16": "f16", "q8": "q8_0", "q8_0": "q8_0", "lowloss": "q8_0", "q4": "q4_0", "q5": "q5_1"}.get(kv, "q8_0")
+    return {
+        "f16": "f16", "q8": "q8_0", "q8_0": "q8_0", "q8_q4": "q8_q4", "q8_0_q4_0": "q8_q4",
+        "lowloss": "q8_0", "q4": "q4_0", "q4_0": "q4_0", "q5": "q5_1",
+    }.get(kv, "q8_0")
+
+
+def _kv_pair(kv: str | None) -> tuple[str, str]:
+    choice = _kv_choice(kv)
+    if choice == "q8_q4":
+        return "q8_0", "q4_0"
+    return choice, choice
 
 
 def _strip_flag(cmd: list[str], flag: str) -> list[str]:
     """Remove a generated flag (and its value, for value-taking flags) from argv."""
     out: list[str] = []
     i = 0
-    takes_value = flag not in ("--jinja", "--embeddings")
+    takes_value = flag not in ("--jinja", "--embeddings", "--no-mmap")
     while i < len(cmd):
         tok = cmd[i]
         if tok == flag:
@@ -113,7 +128,8 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
                   embeddings: bool | None = None, parallel: int | None = None,
                   jinja: bool | None = None, vision: bool | None = None,
                   disable_flags: list[str] | set[str] | None = None,
-                  lora: list[str] | str | None = None) -> list[str]:
+                  lora: list[str] | str | None = None,
+                  draft_model: str | None = None) -> list[str]:
     """Full llama-server argv for a plan produced by planner.plan_for_model."""
     server = Path(engine_dir) / ("llama-server.exe" if IS_WIN else "llama-server")
     if not server.is_file():
@@ -126,27 +142,36 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
             server = cand2 if cand2.is_file() else server
     port = int(port or (cfg.get("port") if cfg else 8080) or 8080)
     host = host or (cfg.get("host") if cfg else "127.0.0.1") or "127.0.0.1"
-    kv = _kv_choice(plan.get("kv") or (cfg.get("kv") if cfg else "q8"))
+    kv_ctk, kv_ctv = _kv_pair(plan.get("kv") or (cfg.get("kv") if cfg else "q8"))
     ctx_val = int(ctx or plan.get("ctx_pick") or 8192)
     cmd: list[str] = [str(server), "-m", str(plan["path"])]
     cmd += ["--host", host, "--port", str(port), "-c", str(ctx_val)]
     placement = plan.get("placement")
+    flags_tokens = [tok for f in (plan.get("flags") or []) for tok in str(f).split()]
+    extra_set = set(extra or [])
     if placement in ("gpu", "hybrid", "mmap"):
         layers = plan.get("gpu_layers")
         if layers is None:
             layers = plan.get("total_layers") or 0
         cmd += ["-ngl", str(int(layers))]
-        cmd += ["-fa", "on", "-ctk", kv, "-ctv", kv]
-        # --n-cpu-moe for MoE hybrid/mmap placement (flags are joined "FLAG VALUE" strings)
-        flags_tokens = [tok for f in (plan.get("flags") or []) for tok in str(f).split()]
-        if "--n-cpu-moe" in flags_tokens:
-            i = flags_tokens.index("--n-cpu-moe")
-            if i + 1 < len(flags_tokens):
-                cmd += ["--n-cpu-moe", str(flags_tokens[i + 1])]
+        cmd += ["-fa", "on", "-ctk", kv_ctk, "-ctv", kv_ctv]
+        for fflag in ("--n-cpu-moe", "-ot"):
+            if fflag in flags_tokens and fflag not in extra_set:
+                i = flags_tokens.index(fflag)
+                if i + 1 < len(flags_tokens):
+                    cmd += [fflag, str(flags_tokens[i + 1])]
         if placement == "mmap":
             cmd += ["--load-mode", "mmap"]
     elif placement in ("cpu", "unsupported"):
-        cmd += ["-ngl", "0", "-fa", "on", "-ctk", kv, "-ctv", kv]
+        cmd += ["-ngl", "0", "-fa", "on", "-ctk", kv_ctk, "-ctv", kv_ctv]
+
+    for fflag in ("-t", "-tb", "-b", "-ub"):
+        if fflag in flags_tokens and fflag not in extra_set and fflag not in cmd:
+            i = flags_tokens.index(fflag)
+            if i + 1 < len(flags_tokens):
+                cmd += [fflag, str(flags_tokens[i + 1])]
+    if "--no-mmap" in flags_tokens and "--no-mmap" not in extra_set and "--no-mmap" not in cmd:
+        cmd += ["--no-mmap"]
 
     # --- serving options
     if jinja is None:
@@ -170,6 +195,9 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
         lora_paths = [str(x) for x in ([lora] if isinstance(lora, (str, Path)) else list(lora)) if str(x).strip()]
     for lp in lora_paths:
         cmd += ["--lora", lp]
+    draft = draft_model if draft_model is not None else (plan.get("draft_model") or (cfg.get("draft_model") if cfg else None))
+    if draft:
+        cmd += ["--model-draft", str(draft), "-ngld", "99", "--draft-max", "8", "--draft-min", "1", "--draft-p-min", "0.5"]
     if api_key:
         cmd += ["--api-key", api_key]
     if extra:
@@ -354,7 +382,8 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
           parallel: int | None = None, jinja: bool | None = None,
           vision: bool | None = None, resilient: bool = True, max_attempts: int = 3,
           auto_mmproj: bool = True, free_ram: bool | None = None,
-          lora: list[str] | str | None = None) -> dict[str, Any]:
+          lora: list[str] | str | None = None,
+          draft_model: str | None = None) -> dict[str, Any]:
     """Start llama-server in the background. Returns state dict with ok/pid/command/log.
 
     With wait=True and resilient=True a failed start is diagnosed from the log
@@ -402,7 +431,7 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
     for attempt in range(attempts):
         cmd = build_command(engine_dir, cur_plan, cfg, port, host, cur_ctx, extra, api_key,
                             mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja,
-                            vision=use_vision, disable_flags=disable, lora=lora)
+                            vision=use_vision, disable_flags=disable, lora=lora, draft_model=draft_model)
         env = os.environ.copy()
         env["PATH"] = str(Path(engine_dir)) + os.pathsep + env.get("PATH", "") if Path(engine_dir).is_dir() else env.get("PATH", "")
         if not IS_WIN:

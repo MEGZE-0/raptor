@@ -32,6 +32,45 @@ ENGINE_BINARIES = (
 _ENGINE_MARKERS = ("llama-server", "llama-cli", "llama-bench")
 _version_cache: dict[str, str] = {}
 
+BACKEND_RANK = {
+    "cuda": 0,
+    "rocm": 1,
+    "hip": 1,
+    "vulkan": 2,
+    "metal": 3,
+    "sycl": 4,
+    "cpu": 5,
+}
+
+
+def detect_backend(name: str, engine_dir: Path | None = None) -> str:
+    """Detect engine backend from folder/engine name and bundled shared libraries."""
+    hay = name.lower()
+    if engine_dir is not None:
+        hay += " " + str(engine_dir).lower()
+        try:
+            for p in engine_dir.iterdir():
+                if p.is_file():
+                    hay += " " + p.name.lower()
+        except OSError:
+            pass
+    if any(k in hay for k in ("cuda", "cublas", "cudart")):
+        return "cuda"
+    if any(k in hay for k in ("rocm", "hip", "rocblas")):
+        return "rocm"
+    if "vulkan" in hay:
+        return "vulkan"
+    if "metal" in hay:
+        return "metal"
+    if "sycl" in hay or "oneapi" in hay:
+        return "sycl"
+    return "cpu"
+
+
+def _version_key(ver: str) -> tuple[int, ...]:
+    nums = [int(n) for n in re.findall(r"\d+", ver or "")]
+    return tuple(nums) if nums else (0,)
+
 
 @dataclass
 class Engine:
@@ -61,6 +100,14 @@ class Engine:
 
     def version(self) -> str:
         return engine_version(self.server) if self.server else ""
+
+    @property
+    def backend(self) -> str:
+        return detect_backend(self.name, self.dir)
+
+    @property
+    def backend_rank(self) -> int:
+        return BACKEND_RANK.get(self.backend, 6)
 
     def env(self) -> dict[str, str]:
         e = os.environ.copy()
@@ -197,12 +244,25 @@ def _install_dirs() -> list[Path]:
     return dirs
 
 
+def discover_engines(preferred_dir: str | None = None) -> list[Engine]:
+    return engines(preferred_dir)
+
+
 def primary_engine(preferred_dir: str | None = None) -> Engine | None:
-    """Best engine: one that has llama-server, preferring env/workspace over PATH/install."""
-    for e in engines(preferred_dir):
-        if e.server:
-            return e
-    return None
+    """Best engine: one that has llama-server, preferring GPU backends and newer versions."""
+    candidates = [e for e in engines(preferred_dir) if e.server]
+    if not candidates:
+        return None
+    source_rank = {"env": 0, "workspace": 1, "repo": 2, "path": 3, "install": 4}
+    return min(
+        candidates,
+        key=lambda e: (
+            0 if e.source == "env" else 1,
+            e.backend_rank,
+            tuple(-x for x in _version_key(e.version())),
+            source_rank.get(e.source, 9),
+        ),
+    )
 
 
 def engine_version(server: Path | None) -> str:

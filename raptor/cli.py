@@ -371,7 +371,7 @@ def cmd_shell(args, cfg: Config) -> int:
                     go = "n"
                 if go in ("", "y", "yes", "2"):
                     _shell_guided_search_and_pull(cfg)
-    _out(paint("RAPTOR cockpit · enter a number (1-7, 0=exit) or type a command (models, search, chat, scan, home, help)", "dim"))
+    _out(paint("RAPTOR cockpit · enter a number (1-8, 0=exit) or type a command (models, search, turbo, chat, scan, home, help)", "dim"))
     while True:
         if tui.is_tty() and tui.supports_color():
             prompt = tui.gradient_text("raptor") + paint("> ", "dim")
@@ -390,7 +390,7 @@ def cmd_shell(args, cfg: Config) -> int:
             continue
         if line == "0":
             return 0
-        if line in ("1", "2", "3", "4", "5", "6", "7"):
+        if line in ("1", "2", "3", "4", "5", "6", "7", "8"):
             try:
                 if line == "1":
                     _shell_guided_chat(cfg)
@@ -406,6 +406,8 @@ def cmd_shell(args, cfg: Config) -> int:
                     main(["ram", "status"])
                 elif line == "7":
                     main(["scan"])
+                elif line == "8":
+                    main(["turbo", "--apply"])
             except SystemExit:
                 pass
             except KeyboardInterrupt:
@@ -712,6 +714,7 @@ def cmd_home(args, cfg: Config) -> int:
         ("[5]", "Check PC Health", "Hardware, engine & disk check"),
         ("[6]", "Free Up Memory (RAM)", "Check & free system memory"),
         ("[7]", "Scan Full PC / Drives for Models", "Find all models across your drives"),
+        ("[8]", "Turbo Optimize", "Auto-tune GPU/RAM/KV/batch & save config"),
         ("[0]", "Exit", "Close RAPTOR"),
     ]:
         menu_lines.append(f"{paint(num, 'amber', 'bold')} {paint(f'{label:<34}', 'bold')} {paint(desc, 'dim')}")
@@ -1139,13 +1142,18 @@ def _start_server_with_retry(
     **start_kwargs: Any,
 ) -> tuple[Any | None, dict[str, Any]]:
     """Start llama-server, falling back to other discovered engines if the primary fails."""
-    from . import server as srv
-    candidates = _engines_or_fail(cfg)
-    if not candidates:
-        return None, {"ok": False, "why": "no llama-server engine found"}
-    if preferred_engine is not None and getattr(preferred_engine, "server", None):
-        pref_dir = str(preferred_engine.dir)
-        candidates = [preferred_engine] + [c for c in candidates if str(c.dir) != pref_dir]
+    from . import server as srv, engines as eng_mod
+    if preferred_engine is not None:
+        try:
+            discovered = eng_mod.discover_engines(cfg.get("engine_dir"))
+        except Exception:  # noqa: BLE001
+            discovered = []
+        pref_dir = str(getattr(preferred_engine, "dir", ""))
+        candidates = [preferred_engine] + [c for c in discovered if str(getattr(c, "dir", "")) != pref_dir]
+    else:
+        candidates = _engines_or_fail(cfg)
+        if not candidates:
+            return None, {"ok": False, "why": "no llama-server engine found"}
 
     last_st: dict[str, Any] = {"ok": False, "why": "server failed to start"}
     for idx, eng_cand in enumerate(candidates):
@@ -1776,9 +1784,13 @@ def cmd_run(args, cfg: Config) -> int:
     learn_on = bool(lcfg.get("enabled", True)) and not getattr(args, "no_learn", False)
     learn_info: dict[str, Any] | None = None
     max_tokens = int(args.max_tokens)
-    temperature = float(args.temperature)
+    mode = getattr(args, "mode", "chat") or "chat"
+    verify = getattr(args, "verify", "none") or "none"
     think = bool(getattr(args, "think", False))
-    base_system = getattr(args, "system", None)
+    base_system, temperature = runner.apply_mode(
+        mode, getattr(args, "system", None), getattr(args, "temperature", None)
+    )
+    chat_fn = lambda pl: runner.post_chat(url, pl, api_key=api_key, timeout=float(args.timeout))
     try:
         if learn_on:
             from . import learn as lrn
@@ -1791,7 +1803,7 @@ def cmd_run(args, cfg: Config) -> int:
             wish_enhance = bool(lcfg.get("enhance", True)) and not getattr(args, "no_enhance", False)
             if getattr(args, "enhance", False):
                 wish_enhance = True
-            enhance_tried = bool(wish_enhance and (prompt.strip() or images))
+            enhance_tried = bool(wish_enhance and (prompt.strip() or images) and verify != "self-consistency")
             draft_text = ""
             draft_res: dict[str, Any] | None = None
             draft_q: dict[str, Any] | None = None
@@ -1803,18 +1815,18 @@ def cmd_run(args, cfg: Config) -> int:
                 draft_payload = runner.build_payload(prompt, system=base_system, max_tokens=max_tokens,
                                                      temperature=temperature, think=think, images=images,
                                                      model=model_name)
-                draft_res = runner.post_chat(url, draft_payload, api_key=api_key, timeout=float(args.timeout))
+                draft_res = chat_fn(draft_payload)
                 draft_text = draft_res.get("content") or draft_res.get("reasoning") or ""
                 draft_q = lrn.score_answer(draft_text, prompt, draft_res.get("finish_reason"))
                 res = draft_res
                 if draft_text.strip():
                     # "after": a polished final answer written with the learned playbook
                     refine_pb = pb if inject_on else {"version": pb.get("version") or 0, "skills": []}
-                    refine_sys, selected = lrn.refine_system(base_system, refine_pb, max_skills, max_chars)
+                    refine_sys, selected = lrn.refine_system(base_system, refine_pb, max_skills, max_chars, prompt=prompt)
                     refine_payload = runner.build_payload(
                         lrn.refine_prompt(prompt, draft_text), system=refine_sys, max_tokens=max_tokens,
                         temperature=min(temperature, 0.5), think=think, model=model_name)
-                    cand_res = runner.post_chat(url, refine_payload, api_key=api_key, timeout=float(args.timeout))
+                    cand_res = chat_fn(refine_payload)
                     cand_text = cand_res.get("content") or cand_res.get("reasoning") or ""
                     if cand_text.strip():
                         cand_q = lrn.score_answer(cand_text, prompt, cand_res.get("finish_reason"))
@@ -1829,13 +1841,14 @@ def cmd_run(args, cfg: Config) -> int:
                         res = draft_res
             else:
                 if inject_on and pb.get("skills"):
-                    sys_text, selected = lrn.system_for(base_system, pb, max_skills, max_chars)
+                    sys_text, selected = lrn.system_for(base_system, pb, max_skills, max_chars, prompt=prompt)
                 else:
                     sys_text = base_system
-                payload = runner.build_payload(prompt, system=sys_text, max_tokens=max_tokens,
-                                               temperature=temperature, think=think, images=images,
-                                               model=model_name)
-                res = runner.post_chat(url, payload, api_key=api_key, timeout=float(args.timeout))
+                res = runner.run_with_verify(
+                    chat_fn, prompt, system=sys_text, max_tokens=max_tokens,
+                    temperature=temperature, mode="chat", verify=verify,
+                    think=think, images=images, model=model_name,
+                )
 
             final_text = res.get("content") or res.get("reasoning") or ""
             final_q = lrn.score_answer(final_text, prompt, res.get("finish_reason"))
@@ -1876,10 +1889,11 @@ def cmd_run(args, cfg: Config) -> int:
                 injected=[s["id"] for s in selected], lesson=lesson, lesson_source=lesson_source,
                 reflect_error=reflect_error, window=window, max_skills=max_skills)
         else:
-            payload = runner.build_payload(prompt, system=base_system, max_tokens=max_tokens,
-                                           temperature=temperature, think=think, images=images,
-                                           model=model_name)
-            res = runner.post_chat(url, payload, api_key=api_key, timeout=float(args.timeout))
+            res = runner.run_with_verify(
+                chat_fn, prompt, system=base_system, max_tokens=max_tokens,
+                temperature=temperature, mode="chat", verify=verify,
+                think=think, images=images, model=model_name,
+            )
     except Exception as ex:  # noqa: BLE001
         _out(paint(f"request failed: {ex}", "red"))
         return 1
@@ -1904,6 +1918,114 @@ def cmd_run(args, cfg: Config) -> int:
             from . import learn as lrn
             print(paint(lrn.footer_text(learn_info, explain=bool(getattr(args, "explain", False))), "dim"),
                   file=sys.stderr)
+    return 0
+
+
+def _compute_turbo(prof, profile_name: str = "auto", cfg: Config | None = None,
+                   local_models: list[Any] | None = None) -> dict[str, Any]:
+    prof_name = (profile_name or (cfg.get("turbo_profile") if cfg else None) or "auto").strip().lower()
+    if prof_name not in ("auto", "speed", "smart", "max-ctx"):
+        prof_name = "auto"
+    vram_mb = float(getattr(prof, "vram_mb", 0) or (getattr(prof, "vram_gib", 0) or 0) * 1024)
+    has_gpu = bool(getattr(prof, "gpu", None) and vram_mb > 0)
+    parallel = 1
+    flash_attn = has_gpu
+
+    if not has_gpu or vram_mb <= 4096:
+        batch_size, ubatch_size = 512, 128
+    elif vram_mb <= 6144:
+        batch_size, ubatch_size = 1024, 256
+    elif vram_mb <= 12288:
+        batch_size, ubatch_size = 1024, 512
+    else:
+        batch_size, ubatch_size = 2048, 512
+
+    if prof_name == "speed":
+        kv = "q8_q4" if (has_gpu and vram_mb <= 8192) else "q8"
+        ctx = 4096 if vram_mb <= 4096 else 8192
+    elif prof_name == "smart":
+        kv = "f16" if (has_gpu and vram_mb >= 12288) else "q8"
+        ctx = 8192 if vram_mb >= 6144 else 4096
+    elif prof_name == "max-ctx":
+        kv = "q4" if vram_mb <= 8192 else "q8_q4"
+        ctx = 32768 if vram_mb >= 8192 else (16384 if vram_mb >= 4096 else 8192)
+    else:
+        kv = "q8_q4" if (has_gpu and vram_mb <= 6144) else "q8"
+        ctx = 4096 if vram_mb <= 4096 else (8192 if vram_mb <= 12288 else 16384)
+
+    draft_rec = None
+    if local_models and cfg and cfg.get("model"):
+        from .pull import recommend_draft_pair
+        draft_rec = recommend_draft_pair(str(cfg.get("model")), local_models)
+
+    return {
+        "profile": prof_name,
+        "kv": kv,
+        "flash_attn": flash_attn,
+        "batch_size": batch_size,
+        "ubatch_size": ubatch_size,
+        "parallel": parallel,
+        "ctx": ctx,
+        "draft_model": draft_rec["path"] if draft_rec else None,
+        "hardware": {
+            "gpu": prof.gpu.name if getattr(prof, "gpu", None) else None,
+            "vram_mb": round(vram_mb, 1),
+            "ram_total_gb": round(float(getattr(prof, "ram_total_gb", 0) or 0), 1),
+            "ram_available_gb": round(float(getattr(prof, "ram_available_gb", 0) or 0), 1),
+            "cpu_cores": getattr(prof, "cpu_cores", None),
+            "cpu_threads": getattr(prof, "cpu_threads", None),
+        },
+    }
+
+
+def cmd_turbo(args, cfg: Config) -> int:
+    """Probe hardware, optionally clean RAM, and compute optimal turbo inference settings."""
+    ram_report = None
+    if getattr(args, "clean_ram", False):
+        try:
+            from . import ramtool
+            ram_cfg = cfg.get("ram") or {}
+            ram_report = ramtool.clean(reserve_mib=int(ram_cfg.get("reserve_mib") or 2560),
+                                       allow=list(ram_cfg.get("allow") or []))
+        except Exception:  # noqa: BLE001
+            ram_report = None
+    p = _profile(cfg)
+    prof_name = getattr(args, "profile", None) or cfg.get("turbo_profile") or "auto"
+    settings = _compute_turbo(p, prof_name, cfg)
+    applied = False
+    if getattr(args, "apply", False):
+        cfg.data["turbo_profile"] = settings["profile"]
+        cfg.data["kv"] = settings["kv"]
+        cfg.data["flash_attn"] = settings["flash_attn"]
+        cfg.data["batch_size"] = settings["batch_size"]
+        cfg.data["ubatch_size"] = settings["ubatch_size"]
+        cfg.data["parallel"] = settings["parallel"]
+        cfg.data["ctx"] = settings["ctx"]
+        if settings.get("draft_model"):
+            cfg.data["draft_model"] = settings["draft_model"]
+        cfg.save()
+        applied = True
+    if getattr(args, "json", False):
+        out = {"ok": True, "applied": applied, **settings}
+        if ram_report is not None:
+            out["ram_clean"] = ram_report
+        _jprint(out)
+        return 0
+    hw = settings["hardware"]
+    lines = [
+        f"Profile     : {paint(settings['profile'], 'amber', 'bold')}",
+        f"Hardware    : {hw['gpu'] or 'CPU-only'} ({hw['vram_mb'] / 1024:.1f} GB VRAM, {hw['ram_total_gb']} GB RAM)",
+        f"KV / Ctx    : {settings['kv']} / {settings['ctx']}  (parallel={settings['parallel']})",
+        f"Flash Attn  : {settings['flash_attn']}",
+        f"Batch / UB  : {settings['batch_size']} / {settings['ubatch_size']}",
+    ]
+    if settings.get("draft_model"):
+        lines.append(f"Draft Model : {settings['draft_model']}")
+    if applied:
+        lines.append(paint(f"Saved to {config_path()}", "green"))
+    else:
+        lines.append(paint("Run `raptor turbo --apply` to save to config.json.", "dim"))
+    _out(tui.box("RAPTOR Turbo Optimize", lines))
     return 0
 
 
@@ -2736,7 +2858,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ctx", type=int, default=None)
     p.add_argument("--kv", default=None)
     p.add_argument("--max-tokens", type=int, default=512)
-    p.add_argument("--temperature", type=float, default=0.7)
+    p.add_argument("--temperature", type=float, default=None)
+    p.add_argument("--mode", choices=["chat", "code", "reason"], default="chat",
+                   help="execution mode: chat, code (temp 0.15), or reason (temp 0.3)")
+    p.add_argument("--verify", choices=["none", "code", "json", "self-consistency"], default="none",
+                   help="post-generation verification strategy")
     p.add_argument("--system", default=None)
     p.add_argument("--think", action="store_true", help="allow reasoning tokens (default: disabled, tags stripped)")
     p.add_argument("--attach", action="append", default=None, metavar="IMAGE", help="attach an image (vision models)")
@@ -2755,6 +2881,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-reflect", action="store_true", help="record the task but do not ask the model for a lesson")
     p.add_argument("--no-lora", action="store_true", help="do not attach the active fine-tuned LoRA adapter")
     p.add_argument("--explain", action="store_true", help="print extra learning detail on stderr")
+
+    p = add("turbo", "probe hardware and compute optimal turbo inference settings", cmd_turbo)
+    p.add_argument("profile", nargs="?", default=None, choices=["auto", "speed", "smart", "max-ctx"],
+                   help="turbo profile (default: config turbo_profile or auto)")
+    p.add_argument("--apply", action="store_true", help="save computed settings to config.json")
+    p.add_argument("--clean-ram", dest="clean_ram", action="store_true", help="run a safe RAM clean before probing")
+    p.add_argument("--json", action="store_true")
 
     p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert, dataset export", cmd_learn)
     p.add_argument("action", nargs="?", default="status",
@@ -2864,7 +2997,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     # allow `raptor <model>` shorthand: unknown first token that is not a command -> chat with it
     known = {"home", "h", "models", "ls", "list", "scan", "fit", "doctor", "ram", "serve", "stop", "ps", "chat", "c",
-             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "search", "run", "learn", "train", "verify",
+             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "search", "run", "turbo", "learn", "train", "verify",
              "dedupe",
              "gc", "space", "report", "config", "cfg", "atlas", "shell", "interactive", "cockpit", "setup", "version",
              "-h", "--help", "--version"}

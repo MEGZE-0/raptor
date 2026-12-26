@@ -16,8 +16,13 @@ from .util import home_dir, write_json, read_json
 
 DEFAULTS: dict[str, Any] = {
     "model": "",              # preferred default model (substring or path); empty = auto pick
-    "kv": "q8",               # f16 | q8 | lowloss | q4
+    "kv": "q8",               # f16 | q8 | q8_q4 | lowloss | q4
     "ctx": 8192,
+    "turbo_profile": "auto",  # auto | speed | smart | max-ctx
+    "flash_attn": True,       # pass -fa on supported backends
+    "batch_size": None,       # optional llama-server -b override (int | None)
+    "ubatch_size": None,      # optional llama-server -ub override (int | None)
+    "draft_model": None,      # optional speculative decoding drafter GGUF path (str | None)
     "layout": "auto",         # auto | fast | strict (passed to the original chat UI)
     "host": "127.0.0.1",
     "port": 8080,             # llama-server port
@@ -66,8 +71,9 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
-KV_CHOICES = ("f16", "q8", "lowloss", "q4")
+KV_CHOICES = ("f16", "q8", "q8_q4", "lowloss", "q4")
 LAYOUT_CHOICES = ("auto", "fast", "strict")
+TURBO_PROFILE_CHOICES = ("auto", "speed", "smart", "max-ctx")
 
 
 def config_path() -> Path:
@@ -101,6 +107,18 @@ class Config:
         if d.get("layout") not in LAYOUT_CHOICES:
             self.warnings.append(f"layout: expected one of {LAYOUT_CHOICES}, using auto")
             d["layout"] = "auto"
+        if d.get("turbo_profile") not in TURBO_PROFILE_CHOICES:
+            self.warnings.append(f"turbo_profile: expected one of {TURBO_PROFILE_CHOICES}, using auto")
+            d["turbo_profile"] = "auto"
+        for key in ("batch_size", "ubatch_size"):
+            v = d.get(key)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < 1):
+                self.warnings.append(f"{key}: expected a positive integer or null, using None")
+                d[key] = None
+        dm = d.get("draft_model")
+        if dm is not None and not isinstance(dm, str):
+            self.warnings.append("draft_model: expected a string or null, using None")
+            d["draft_model"] = None
         for key in ("port", "dashboard_port"):
             if not isinstance(d.get(key), int) or not (1 <= d[key] <= 65535):
                 self.warnings.append(f"{key}: expected 1..65535")
@@ -108,7 +126,7 @@ class Config:
         if not isinstance(d.get("parallel"), int) or not (1 <= d["parallel"] <= 64):
             self.warnings.append("parallel: expected an integer 1..64, using 1")
             d["parallel"] = 1
-        for key in ("jinja", "vision", "free_ram_on_launch"):
+        for key in ("jinja", "vision", "free_ram_on_launch", "flash_attn"):
             if not isinstance(d.get(key), bool):
                 self.warnings.append(f"{key}: expected true/false, using {DEFAULTS[key]}")
                 d[key] = DEFAULTS[key]

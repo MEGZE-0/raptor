@@ -4,6 +4,21 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.5.0 — 2026-12-26
+
+Small-GPU Turbo Engine & Intelligence-Preserving Tools release.
+
+### Added
+
+- **Exact GQA KV-Cache Math & Free-VRAM Headroom** (`raptor/gguf.py`, `raptor/planner.py`): Reads `head_count`, `head_count_kv`, and `feed_forward_length` from GGUF metadata for exact KV-cache sizing, and caps `usable_vram_mb()` by `gpu.free_mb` with safety margin.
+- **MoE Selective Tensor Offload & Asymmetric KV** (`raptor/planner.py`, `raptor/server.py`): Emits `-ot .ffn_.*_exps.=CPU` with full attention/KV `-ngl` on MoE hybrid models so attention and KV stay on GPU; adds asymmetric `"q8_q4"` KV (`-ctk q8_0 -ctv q4_0`).
+- **Hardware-Aware Runtime Tuning** (`raptor/planner.py`, `raptor/server.py`): `tune_runtime_flags()` auto-tunes `-t` (physical cores), `-tb` (threads), VRAM-tiered `-b`/`-ub` (`1024/256` on <=6GB, `512/128` on <=4GB), and `--no-mmap` on hybrid models.
+- **Speculative Decoding Auto-Pairing** (`raptor/planner.py`, `raptor/server.py`): `find_drafter()` matches small same-family drafters in remaining VRAM headroom and launches with `--model-draft ... -ngld 99 --draft-max 8`.
+- **Backend-Ranked Engine Selection** (`raptor/engines.py`): Ranks discovered `llama-server` engines by backend (`cuda` > `rocm`/`hip` > `vulkan` > `metal` > `sycl` > `cpu`) and version.
+- **`raptor turbo` & Shell Menu Integration** (`raptor/cli.py`, `raptor/config.py`): `raptor turbo [auto|speed|smart|max-ctx] [--apply] [--clean-ram] [--json]` probes hardware and configures optimal small-GPU defaults.
+- **Intelligence-Preserving `raptor run` & Topic-Aware `learn`** (`raptor/run.py`, `raptor/learn.py`, `raptor/cli.py`): Adds `--mode <chat|code|reason>` and `--verify <none|code|json|self-consistency>`, plus prompt topic-key skill boosting in `learn.select_skills()`.
+- **Smart Quant Recommender & Dashboard Turbo Controls** (`raptor/pull.py`, `raptor/dashboard.py`): `choose_best_quant()` picks the highest-intelligence quant fitting 100% in VRAM; `recommend_draft_pair()` suggests same-family drafters; Web Dashboard exposes Turbo preset, Flash-Attn, `q8_q4` KV, and Draft Model controls.
+
 ## 2.4.0 — 2026-12-25
 
 Pure branding release: the `raptor` layer is now **RAPTOR — Local inference, evolved.**, with an original 8-bit pixel flaming-skull mascot. The CLI command (`raptor`), package name (`raptor`), paths (`~/.raptor`, `RAPTOR_HOME`), config keys and upstream `tools/kinetrex/` modules are unchanged, so existing installs keep working.
