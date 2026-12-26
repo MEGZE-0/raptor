@@ -4,6 +4,15 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.7.0 — 2026-12-26
+
+Lightweight Native Desktop App for Linux & Windows (`raptor app` / default launch).
+
+### Added
+
+- **Native Desktop App Launcher** (`raptor/app.py`, `raptor/cli.py`, `install.sh`): Opens RAPTOR as a standalone app-mode window (Microsoft Edge/Chrome/Brave `--app` on Windows; Chrome/Chromium/Edge/Brave/Vivaldi on Linux) backed by the lightweight local Python server (~20 MB RAM, zero Electron bloat). Launching `raptor` with no arguments or clicking the Linux desktop entry opens the Desktop App directly; `raptor shell` / `raptor home` / `RAPTOR_CLI=1` remain available for terminal users.
+- **RAPTOR Dark Forge 6-View UI** (`raptor/ui.py`, `raptor/dashboard.py`): 100% offline, zero-CDN desktop interface with `Chat & Agent` (mode, verify, tools, mistake-teaching), `My Models & PC` (VRAM/RAM/Disk meters, Clean RAM, Scan Full PC, Import), `Model Store` (Hugging Face categories, Standard/Uncensored, 0–100 fit), `Self-Learning` (Reflect on Mistakes, Auto Fine-Tune), `Connect & Tools` (1-click Hermes/Claude Code/Codex/Cline/Roo/Continue/OpenCode/OpenAI + built-in tools tester), and `Engine & System` (1-click CUDA/Vulkan/CPU Engine Installer, Turbo Optimizer, PC Health Doctor, 1-click Auto-Update).
+
 ## 2.6.0 — 2026-12-26
 
 Zero-Lag Engine, Mistake-Driven Self-Learning, Tool Runner, Universal Harness Connector & 1-Click Auto-Updater.

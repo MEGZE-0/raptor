@@ -186,6 +186,71 @@ def _find_model(cfg: Config, key: str):
     return m, plan_model(m, _profile(), cfg.get("ctx"), cfg.get("kv"), parallel=int(cfg.get("parallel") or 1))
 
 
+def _compute_turbo(prof, profile_name: str = "auto", cfg: Config | None = None,
+                   local_models: list[Any] | None = None) -> dict[str, Any]:
+    prof_name = (profile_name or (cfg.get("turbo_profile") if cfg else None) or "auto").strip().lower()
+    if prof_name not in ("auto", "speed", "smart", "max-ctx"):
+        prof_name = "auto"
+    vram_mb = float(getattr(prof, "vram_mb", 0) or (getattr(prof, "vram_gib", 0) or 0) * 1024)
+    has_gpu = bool(getattr(prof, "gpu", None) and vram_mb > 0)
+    parallel = 1
+    flash_attn = has_gpu
+
+    if not has_gpu or vram_mb <= 4096:
+        batch_size, ubatch_size = 512, 128
+    elif vram_mb <= 6144:
+        batch_size, ubatch_size = 1024, 256
+    elif vram_mb <= 12288:
+        batch_size, ubatch_size = 1024, 512
+    else:
+        batch_size, ubatch_size = 2048, 512
+
+    if prof_name == "speed":
+        kv = "q8"
+        ctx = 4096 if vram_mb <= 4096 else 8192
+    elif prof_name == "smart":
+        kv = "f16" if (has_gpu and vram_mb >= 12288) else "q8"
+        ctx = 8192 if vram_mb >= 6144 else 4096
+    elif prof_name == "max-ctx":
+        kv = "q4" if vram_mb <= 8192 else "q8"
+        ctx = 32768 if vram_mb >= 8192 else (16384 if vram_mb >= 4096 else 8192)
+    else:
+        kv = "q8"
+        ctx = 4096 if vram_mb <= 4096 else (8192 if vram_mb <= 12288 else 16384)
+
+    draft_rec = None
+    if local_models and cfg and cfg.get("model"):
+        from .pull import recommend_draft_pair
+        draft_rec = recommend_draft_pair(str(cfg.get("model")), local_models)
+
+    return {
+        "profile": prof_name,
+        "kv": kv,
+        "flash_attn": flash_attn,
+        "batch_size": batch_size,
+        "ubatch_size": ubatch_size,
+        "parallel": parallel,
+        "ctx": ctx,
+        "draft_model": draft_rec["path"] if draft_rec else None,
+        "hardware": {
+            "gpu": prof.gpu.name if getattr(prof, "gpu", None) else None,
+            "vram_mb": round(vram_mb, 1),
+            "ram_total_gb": round(float(getattr(prof, "ram_total_gb", 0) or 0), 1),
+            "ram_available_gb": round(float(getattr(prof, "ram_available_gb", 0) or 0), 1),
+            "cpu_cores": getattr(prof, "cpu_cores", None),
+            "cpu_threads": getattr(prof, "cpu_threads", None),
+        },
+    }
+
+
+def _console_html() -> str:
+    try:
+        from .ui import CONSOLE_HTML as _UI_HTML  # type: ignore[import-not-found]
+        return _UI_HTML
+    except ImportError:
+        return CONSOLE_HTML
+
+
 # ---------------------------------------------------------------- HTTP handler
 
 class Handler(BaseHTTPRequestHandler):
@@ -258,13 +323,13 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 if self.atlas and self.atlas.is_file():
                     return self._file(self.atlas)
-                return self._send(200, CONSOLE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                return self._send(200, _console_html().encode("utf-8"), "text/html; charset=utf-8")
             if path == "/atlas":
                 if self.atlas and self.atlas.is_file():
                     return self._file(self.atlas)
                 return self._send(302, b"", "text/plain; charset=utf-8", {"Location": "/console"})
             if path == "/console":
-                return self._send(200, CONSOLE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                return self._send(200, _console_html().encode("utf-8"), "text/html; charset=utf-8")
             if path == "/api/health":
                 return self._json({"ok": True, "app": APP_NAME, "version": __version__,
                                    "name": brand.NAME, "tagline": brand.TAGLINE})
@@ -293,10 +358,20 @@ class Handler(BaseHTTPRequestHandler):
                     ))
                 except pull.PullError as e:
                     return self._json({"ok": False, "error": str(e)}, 502)
+            if path == "/api/downloads":
+                return self._json({"ok": True, "downloads": []})
             if path == "/api/doctor":
-                from .doctor import run_doctor
-                rep = run_doctor(cfg, quick=qs.get("quick", ["0"])[0] == "1", disk=qs.get("disk", ["0"])[0] == "1")
-                return self._json(rep.to_dict())
+                from . import doctor as doc_mod
+                quick = qs.get("quick", ["1"])[0] in ("1", "true", "yes")
+                disk = qs.get("disk", ["0"])[0] in ("1", "true", "yes")
+                if hasattr(doc_mod, "run_checks"):
+                    rep = doc_mod.run_checks(quick=quick)
+                else:
+                    rep = doc_mod.run_doctor(cfg, quick=quick, disk=disk)
+                data = rep.to_dict() if hasattr(rep, "to_dict") else dict(rep)
+                if isinstance(data, dict) and "ok" not in data:
+                    data["ok"] = True
+                return self._json(data)
             if path == "/api/ram":
                 from . import ramtool
                 st = ramtool.status()
@@ -316,9 +391,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/learn":
                 from . import learn
                 return self._json(learn.status_dict(cfg))
+            if path == "/api/learn/status":
+                from . import learn
+                st = learn.status() if hasattr(learn, "status") else learn.status_dict(cfg)
+                mistakes = learn.list_mistakes(limit=20)
+                skills = learn.load_playbook().get("skills", [])
+                return self._json({"ok": True, **st, "mistakes": mistakes, "skills": skills})
             if path == "/api/train":
                 from . import finetune
                 return self._json(finetune.status_dict(cfg))
+            if path == "/api/train/status":
+                from . import finetune
+                st = finetune.status() if hasattr(finetune, "status") else finetune.status_dict(cfg)
+                return self._json({"ok": True, **st})
             if path == "/api/update/check":
                 from . import updater
                 force = qs.get("force", ["0"])[0] in ("1", "true", "yes")
@@ -387,13 +472,68 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/ram/clean":
                 from . import ramtool
                 with _lock:
-                    dry = bool(body.get("dry_run", True))
+                    dry = bool(body.get("dry_run", False))
                     allow = tuple(cfg.data.get("ram", {}).get("allow", []))
                     rep = ramtool.clean(mode="safe", dry_run=dry, allow=allow)
                 return self._json({"ok": True, "report": rep})
-            if path == "/api/pull":
+            if path == "/api/turbo":
+                prof_req = str(body.get("profile") or body.get("turbo_profile") or cfg.get("turbo_profile") or "auto").strip().lower()
+                if prof_req not in ("auto", "speed", "smart", "max-ctx"):
+                    return self._json({"ok": False, "error": f"invalid turbo profile: {prof_req}"}, 400)
+                with _lock:
+                    settings = _compute_turbo(_profile(), prof_req, cfg, local_models=_models())
+                    applied = False
+                    if body.get("apply", True):
+                        cfg.data["turbo_profile"] = settings["profile"]
+                        cfg.data["kv"] = settings["kv"]
+                        cfg.data["flash_attn"] = settings["flash_attn"]
+                        cfg.data["batch_size"] = settings["batch_size"]
+                        cfg.data["ubatch_size"] = settings["ubatch_size"]
+                        cfg.data["parallel"] = settings["parallel"]
+                        cfg.data["ctx"] = settings["ctx"]
+                        if settings.get("draft_model"):
+                            cfg.data["draft_model"] = settings["draft_model"]
+                        cfg.save()
+                        applied = True
+                return self._json({"ok": True, "applied": applied, **settings})
+            if path == "/api/learn/reflect":
+                from . import learn
+                limit = int(body.get("limit") or 30)
+                return self._json(learn.reflect_mistakes(limit=limit))
+            if path == "/api/learn/mistake":
+                from . import learn
+                prompt_s = str(body.get("prompt") or "")
+                initial_s = str(body.get("initial_output") or "")
+                error_s = str(body.get("error") or "")
+                corrected_s = str(body.get("corrected_output") or "")
+                model_s = str(body.get("model") or "")
+                if not prompt_s and not error_s:
+                    return self._json({"ok": False, "error": "prompt or error is required"}, 400)
+                return self._json(learn.record_mistake(prompt_s, initial_s, error_s, corrected_s, model=model_s))
+            if path == "/api/train/auto":
+                from . import finetune
+                with _lock:
+                    res = finetune.auto_train(
+                        cfg,
+                        model=(str(body["model"]).strip() if body.get("model") else None),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/engines/install":
+                from . import engines
+                backend = str(body.get("backend") or "auto").strip()
+                with _lock:
+                    res = engines.install_engine(backend=backend)
+                    if res.get("ok") and res.get("engine_dir"):
+                        cfg.data["engine_dir"] = res["engine_dir"]
+                        cfg.save()
+                return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/app/quit":
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return self._json({"ok": True})
+            if path in ("/api/pull", "/api/hf/download"):
                 from . import pull
-                target = str(body.get("target") or "").strip()
+                target = str(body.get("target") or body.get("repo") or "").strip()
                 if not target:
                     return self._json({"ok": False, "error": "target is required"}, 400)
                 dry = bool(body.get("dry_run", False))
@@ -515,14 +655,100 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 return self._json(res, 200 if res.get("ok") else 400)
             if path == "/api/chat":
-                from . import server as srv
+                from . import run as runner, server as srv
                 st = srv.running_state()
                 if not st:
-                    return self._json({"error": "no model server running; POST /api/server/start first"}, 409)
-                payload = {k: v for k, v in body.items() if k in ("messages", "prompt", "max_tokens", "temperature", "stream", "top_p", "model", "n_predict")}
-                payload["stream"] = False
-                code, data = srv.http_json(f"http://{st['host']}:{st['port']}/v1/chat/completions", payload, timeout=300)
-                return self._json(data if isinstance(data, dict) else {"raw": data}, code if code else 502)
+                    return self._json({"ok": False, "error": "no model server running; POST /api/server/start first"}, 409)
+                url_base = f"http://{st['host']}:{st['port']}"
+                mode = str(body.get("mode") or "chat").strip().lower()
+                verify = str(body.get("verify") or "none").strip().lower()
+                tools_profile = str(body.get("tools_profile") or "off").strip().lower()
+                allow_exec = bool(body.get("allow_exec", False))
+                allow_net = bool(body.get("allow_net", False))
+                max_steps = int(body.get("max_steps") or 8)
+                max_tokens = int(body.get("max_tokens") or body.get("n_predict") or 512)
+                temperature = float(body["temperature"]) if body.get("temperature") is not None else None
+                system = str(body["system"]) if body.get("system") is not None else None
+                messages = body.get("messages") if isinstance(body.get("messages"), list) else None
+                prompt_val = body.get("prompt")
+                model_name = str(body.get("model") or st.get("model") or "local")
+
+                user_prompt = str(prompt_val or "")
+                if not user_prompt and messages:
+                    for m in reversed(messages):
+                        if isinstance(m, dict) and m.get("role") == "user":
+                            c = m.get("content")
+                            user_prompt = str(c or "")
+                            break
+                    if not user_prompt:
+                        last_m = messages[-1]
+                        user_prompt = str(last_m.get("content") if isinstance(last_m, dict) else last_m or "")
+
+                try:
+                    if tools_profile and tools_profile != "off":
+                        eff_sys, eff_temp = runner.apply_mode(mode, system, temperature)
+                        msgs = list(messages) if messages else []
+                        if not msgs and user_prompt:
+                            if eff_sys:
+                                msgs.append({"role": "system", "content": eff_sys})
+                            msgs.append({"role": "user", "content": user_prompt})
+                        elif eff_sys and not any(isinstance(m, dict) and m.get("role") == "system" for m in msgs):
+                            msgs = [{"role": "system", "content": eff_sys}] + msgs
+                        payload = {
+                            "model": model_name,
+                            "messages": msgs,
+                            "max_tokens": max_tokens,
+                            "temperature": eff_temp,
+                            "stream": False,
+                        }
+                        res = runner.run_tool_loop(
+                            url_base, payload, timeout=300.0,
+                            tools_profile=tools_profile, allow_exec=allow_exec,
+                            allow_net=allow_net, max_steps=max_steps, cfg=cfg,
+                        )
+                    elif verify and verify != "none":
+                        res = runner.run_with_verify(
+                            lambda p: runner.post_chat(url_base, p, timeout=300.0),
+                            user_prompt, system=system, max_tokens=max_tokens,
+                            temperature=temperature, mode=mode, verify=verify,
+                            model=model_name,
+                        )
+                    else:
+                        eff_sys, eff_temp = runner.apply_mode(mode, system, temperature)
+                        if messages:
+                            msgs = list(messages)
+                            if eff_sys and not any(isinstance(m, dict) and m.get("role") == "system" for m in msgs):
+                                msgs = [{"role": "system", "content": eff_sys}] + msgs
+                            payload = {k: v for k, v in body.items() if k in ("max_tokens", "temperature", "top_p", "model", "n_predict")}
+                            payload["messages"] = msgs
+                            payload.setdefault("temperature", eff_temp)
+                            payload["stream"] = False
+                        else:
+                            payload = runner.build_payload(
+                                user_prompt, system=eff_sys, max_tokens=max_tokens,
+                                temperature=eff_temp, model=model_name,
+                            )
+                        res = runner.post_chat(url_base, payload, timeout=300.0)
+                except RuntimeError as e:
+                    return self._json({"ok": False, "error": str(e)}, 502)
+
+                try:
+                    from . import learn
+                    out_text = str(res.get("content") or "")
+                    if out_text and user_prompt:
+                        res["learn"] = learn.finish_task(
+                            user_prompt,
+                            out_text,
+                            model=str(st.get("model") or model_name),
+                            model_id=str(st.get("model_id") or ""),
+                            finish_reason=res.get("finish_reason"),
+                            usage=res.get("usage") if isinstance(res.get("usage"), dict) else None,
+                            timings=res.get("timings") if isinstance(res.get("timings"), dict) else None,
+                            verify=res.get("verify") if isinstance(res.get("verify"), dict) else None,
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+                return self._json(res)
             return self._json({"error": "not found", "path": path}, 404)
         except (ConnectionError, BrokenPipeError):
             return None  # client disconnected while we were answering
@@ -573,7 +799,10 @@ def serve(port: int | None = None, host: str | None = None, cfg: Config | None =
 
 # ---------------------------------------------------------------- built-in console page
 
-CONSOLE_HTML = r"""<!DOCTYPE html>
+try:
+    from .ui import CONSOLE_HTML  # type: ignore[import-not-found]
+except ImportError:
+    CONSOLE_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RAPTOR Console — Your Local AI Cockpit</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">

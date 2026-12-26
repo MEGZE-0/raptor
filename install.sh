@@ -69,9 +69,9 @@ if mkdir -p "$DATA_DIR" 2>/dev/null && [ -w "$DATA_DIR" ]; then
 Type=Application
 Name=RAPTOR
 Comment=Local AI Cockpit
-Exec=$BIN_DIR/raptor shell
+Exec=$BIN_DIR/raptor app
 Icon=raptor
-Terminal=true
+Terminal=false
 Categories=Development;Utility;
 EOF
   echo "installed: $DATA_DIR/applications/raptor.desktop"

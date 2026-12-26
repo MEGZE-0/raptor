@@ -1627,6 +1627,14 @@ def cmd_dashboard(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_app(args, cfg: Config) -> int:
+    from . import app
+    port = int(getattr(args, "port", None) or cfg.get("dashboard_port") or 8095)
+    host = getattr(args, "host", None) or "127.0.0.1"
+    open_window = not bool(getattr(args, "no_browser", False))
+    return app.launch_app(port=port, host=host, cfg=cfg, open_window=open_window)
+
+
 def _bench_cmd(e, plan: dict[str, Any], m, prompt_tokens: int, gen_tokens: int, repeat: int,
                extra: list[str] | None) -> tuple[list[str] | None, str | None]:
     bench = e.binary("llama-bench")
@@ -3135,6 +3143,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--host", default=None)
 
+    p = add("app", "launch the lightweight native RAPTOR Desktop App", cmd_app, ("gui", "desktop"))
+    p.add_argument("--port", type=int, default=8095)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--no-browser", action="store_true", help="start the local app server without opening a window")
+
     p = add("engines", "list or install llama.cpp engines", cmd_engines)
     p.add_argument("action", nargs="?", default="list", choices=["list", "install"])
     p.add_argument("--backend", default="auto", choices=["auto", "cuda", "vulkan", "cpu"])
@@ -3381,7 +3394,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = build_parser()
     # allow `raptor <model>` shorthand: unknown first token that is not a command -> chat with it
     known = {"home", "h", "models", "ls", "list", "scan", "fit", "doctor", "ram", "serve", "stop", "ps", "chat", "c",
-             "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "search", "run", "turbo", "learn", "train", "verify",
+             "dashboard", "web", "dash", "app", "gui", "desktop", "engines", "bench", "qualify", "pull", "search", "run", "turbo", "learn", "train", "verify",
              "dedupe",
              "gc", "space", "report", "config", "cfg", "atlas", "shell", "interactive", "cockpit", "setup", "version",
              "update", "upgrade", "tools", "connect", "import",
@@ -3389,7 +3402,7 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] not in known and not argv[0].startswith("-"):
         argv = ["chat"] + argv
     if not argv:
-        argv = ["home"]
+        argv = ["home"] if os.environ.get("RAPTOR_CLI") == "1" else ["app"]
     args = ap.parse_args(argv)
     # ensure UTF-8 output on Windows consoles when possible
     try:
@@ -3404,7 +3417,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rc = fn(args, cfg)
         rc_int = int(rc) if isinstance(rc, int) else 0
-        if no_args and sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty() and os.environ.get("RAPTOR_NO_SHELL") != "1":
+        if (
+            no_args
+            and os.environ.get("RAPTOR_CLI") == "1"
+            and sys.stdin and sys.stdin.isatty()
+            and sys.stdout and sys.stdout.isatty()
+            and os.environ.get("RAPTOR_NO_SHELL") != "1"
+        ):
             return cmd_shell(argparse.Namespace(_from_home=True), load_config())
         return rc_int
     except BrokenPipeError:
