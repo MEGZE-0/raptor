@@ -276,6 +276,10 @@ def find_drafter(target: ModelInfo, models: list[ModelInfo], p: Profile, headroo
     for cand in models:
         if cand.path == target.path or cand.kind != "gguf" or cand.special == "companion":
             continue
+        if (cand.size_gib or 0.0) <= 0.05 or (
+            cand.special != "drafter" and cand.category in ("companion", "image", "video", "speech", "embedding")
+        ):
+            continue
         if cand.size_gib * 1024.0 + 128.0 > headroom_mb:
             continue
         c_fam = (cand.family or "?").upper()

@@ -180,11 +180,11 @@ def test_raptor_turbo_json_and_apply(tmp_path, monkeypatch, capsys):
     assert out["parallel"] == 1
     assert out["batch_size"] == 1024
     assert out["ubatch_size"] == 256
-    assert out["kv"] == "q8_q4"
+    assert out["kv"] == "q8"
 
     saved = raptor_config.load_config()
     assert saved["turbo_profile"] == "speed"
-    assert saved["kv"] == "q8_q4"
+    assert saved["kv"] == "q8"
     assert saved["batch_size"] == 1024
     assert saved["ubatch_size"] == 256
 

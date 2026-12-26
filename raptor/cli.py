@@ -2020,16 +2020,16 @@ def _compute_turbo(prof, profile_name: str = "auto", cfg: Config | None = None,
         batch_size, ubatch_size = 2048, 512
 
     if prof_name == "speed":
-        kv = "q8_q4" if (has_gpu and vram_mb <= 8192) else "q8"
+        kv = "q8"
         ctx = 4096 if vram_mb <= 4096 else 8192
     elif prof_name == "smart":
         kv = "f16" if (has_gpu and vram_mb >= 12288) else "q8"
         ctx = 8192 if vram_mb >= 6144 else 4096
     elif prof_name == "max-ctx":
-        kv = "q4" if vram_mb <= 8192 else "q8_q4"
+        kv = "q4" if vram_mb <= 8192 else "q8"
         ctx = 32768 if vram_mb >= 8192 else (16384 if vram_mb >= 4096 else 8192)
     else:
-        kv = "q8_q4" if (has_gpu and vram_mb <= 6144) else "q8"
+        kv = "q8"
         ctx = 4096 if vram_mb <= 4096 else (8192 if vram_mb <= 12288 else 16384)
 
     draft_rec = None

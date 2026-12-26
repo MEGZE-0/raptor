@@ -40,7 +40,9 @@ _FLAGS_WITH_VALUE = {
     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template", "--lora",
     "-ot", "--override-tensor", "-b", "--batch-size", "-ub", "--ubatch-size",
     "-t", "--threads", "-tb", "--threads-batch", "--model-draft", "-ngld",
-    "--draft-max", "--draft-min", "--draft-p-min", "--prio", "--cache-reuse",
+    "--draft-max", "--draft-min", "--draft-p-min",
+    "--spec-draft-n-max", "--spec-draft-n-min", "--spec-draft-p-min",
+    "--prio", "--cache-reuse",
 }
 
 
@@ -214,7 +216,8 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
         cmd += ["--lora", lp]
     draft = draft_model if draft_model is not None else (plan.get("draft_model") or (cfg.get("draft_model") if cfg else None))
     if draft:
-        cmd += ["--model-draft", str(draft), "-ngld", "99", "--draft-max", "8", "--draft-min", "1", "--draft-p-min", "0.5"]
+        cmd += ["--model-draft", str(draft), "-ngld", "99",
+                "--spec-draft-n-max", "8", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0.5"]
     if api_key:
         cmd += ["--api-key", api_key]
     if extra:

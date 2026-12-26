@@ -165,13 +165,13 @@ def test_server_build_command_draft_q8_q4_and_strip_flag(tmp_path):
     assert "-ctv" in cmd and cmd[cmd.index("-ctv") + 1] == "q4_0"
     assert "--model-draft" in cmd and cmd[cmd.index("--model-draft") + 1] == "/models/draft.gguf"
     assert "-ngld" in cmd and cmd[cmd.index("-ngld") + 1] == "99"
-    assert "--draft-max" in cmd and cmd[cmd.index("--draft-max") + 1] == "8"
-    assert "--draft-min" in cmd and cmd[cmd.index("--draft-min") + 1] == "1"
-    assert "--draft-p-min" in cmd and cmd[cmd.index("--draft-p-min") + 1] == "0.5"
+    assert "--spec-draft-n-max" in cmd and cmd[cmd.index("--spec-draft-n-max") + 1] == "8"
+    assert "--spec-draft-n-min" in cmd and cmd[cmd.index("--spec-draft-n-min") + 1] == "1"
+    assert "--spec-draft-p-min" in cmd and cmd[cmd.index("--spec-draft-p-min") + 1] == "0.5"
 
     for f in ("-ot", "--override-tensor", "-b", "--batch-size", "-ub", "--ubatch-size",
               "-t", "--threads", "-tb", "--threads-batch", "--model-draft", "-ngld",
-              "--draft-max", "--draft-min", "--draft-p-min"):
+              "--spec-draft-n-max", "--spec-draft-n-min", "--spec-draft-p-min"):
         assert f in server._FLAGS_WITH_VALUE
 
     assert server._strip_flag(["--no-mmap", "-c", "4096"], "--no-mmap") == ["-c", "4096"]
