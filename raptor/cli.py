@@ -1187,17 +1187,37 @@ def _start_server_with_retry(
 
 def cmd_engines(args, cfg: Config) -> int:
     from . import engines as eng
+    action = getattr(args, "action", None) or "list"
+    if action == "install":
+        backend = getattr(args, "backend", None) or "auto"
+        if not args.json:
+            _out(paint(f"Installing llama.cpp engine ({backend}) from GitHub Releases …", "cyan"))
+        res = eng.install_engine(backend=backend)
+        if res.get("ok") and res.get("engine_dir"):
+            cfg.data["engine_dir"] = str(res["engine_dir"])
+            cfg.save()
+        if args.json:
+            _jprint(res)
+            return 0 if res.get("ok") else 1
+        if res.get("ok"):
+            _out(paint(f"✓ Installed {res.get('tag')} ({res.get('backend')}) -> {res.get('engine_dir')}", "green"))
+            _out(f"  version: {res.get('version')}")
+            return 0
+        _out(paint(f"✗ Engine install failed: {res.get('error')}", "red"))
+        return 1
+
     lst = eng.engines(cfg.get("engine_dir") or None)
     if args.json:
-        _jprint([{"dir": str(e.dir), "name": e.name, "source": e.source, "server": str(e.server) if e.server else None,
+        _jprint([{"dir": str(e.dir), "name": e.name, "source": e.source, "backend": e.backend,
+                  "server": str(e.server) if e.server else None,
                   "version": e.version(), "binaries": {k: str(v) for k, v in e.binaries().items()}} for e in lst])
         return 0
     if not lst:
-        _out("no engines found. Set RAPTOR_ENGINE_DIR or put llama-server in PATH.")
+        _out("no engines found. Run `raptor engines install` or set RAPTOR_ENGINE_DIR.")
         return 1
     for e in lst:
         mark = paint("●", "green") if e.server else paint("○", "dim")
-        _out(f"{mark} {e.dir}  {paint('(' + e.source + ')', 'dim')}")
+        _out(f"{mark} {e.dir}  {paint('(' + e.source + ', ' + e.backend + ')', 'dim')}")
         _out(f"   llama-server: {e.server or 'missing'}  version: {e.version() or '?'}  binaries: {len(e.binaries())}")
     return 0
 
@@ -3113,7 +3133,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--host", default=None)
 
-    p = add("engines", "list discovered llama.cpp engines", cmd_engines)
+    p = add("engines", "list or install llama.cpp engines", cmd_engines)
+    p.add_argument("action", nargs="?", default="list", choices=["list", "install"])
+    p.add_argument("--backend", default="auto", choices=["auto", "cuda", "vulkan", "cpu"])
     p.add_argument("--json", action="store_true")
 
     def _bench_opts(p, save: bool = False):

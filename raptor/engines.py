@@ -232,7 +232,8 @@ def _collect(cand: str, source: str) -> list[Engine]:
 
 
 def _install_dirs() -> list[Path]:
-    dirs: list[Path] = []
+    from .util import home_dir
+    dirs: list[Path] = [home_dir() / "engines"]
     if IS_WIN:
         local = os.environ.get("LOCALAPPDATA")
         if local:
@@ -325,3 +326,192 @@ def fit_params(engine: Engine | None, model_path: Path | str, ctx: int = 8192, k
     if m_ctx:
         res["ctx"] = int(m_ctx.group(1))
     return res if ("gpu_layers" in res or "ctx" in res) else None
+
+
+def _detect_preferred_backend() -> str:
+    try:
+        from . import sysprobe
+        p = sysprobe.probe()
+        if p.gpu:
+            v = (p.gpu.vendor or "").lower()
+            if "nvidia" in v:
+                return "cuda"
+            if any(x in v for x in ("amd", "intel")):
+                return "vulkan"
+    except Exception:  # noqa: BLE001
+        pass
+    return "cpu"
+
+
+def _fetch_llamacpp_releases(timeout: float = 15.0) -> list[dict]:
+    import json
+    import urllib.request
+    url = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "raptor-engine-installer"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, list):
+            return [r for r in data if isinstance(r, dict)]
+    except Exception:  # noqa: BLE001
+        pass
+    gh_bin = which("gh")
+    if gh_bin:
+        rc, out, _ = run_capture([gh_bin, "api", "repos/ggml-org/llama.cpp/releases?per_page=10"], max(timeout, 20.0))
+        if rc == 0 and out.strip():
+            try:
+                data = json.loads(out)
+                if isinstance(data, list):
+                    return [r for r in data if isinstance(r, dict)]
+            except Exception:  # noqa: BLE001
+                pass
+    return []
+
+
+def _pick_llamacpp_assets(assets: list[dict], backend: str) -> tuple[dict | None, dict | None]:
+    """Return (main_asset, cudart_asset) for current OS + backend."""
+    os_key = "win" if IS_WIN else "ubuntu"
+    ext = ".zip" if IS_WIN else ".tar.gz"
+    main_cands: list[str] = []
+    cudart_cands: list[str] = []
+    if backend == "cuda":
+        if IS_WIN:
+            main_cands = ["bin-win-cuda-12.4-x64.zip", "bin-win-cuda-13.5-x64.zip"]
+            cudart_cands = ["cudart-llama-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip"]
+        else:
+            main_cands = ["bin-ubuntu-cuda-12.8-x64.tar.gz", "bin-ubuntu-cuda-13.5-x64.tar.gz"]
+            cudart_cands = ["bin-ubuntu-cuda-12.8-x64.tar.gz", "bin-ubuntu-cuda-13.5-x64.tar.gz"]
+    elif backend == "vulkan":
+        main_cands = [f"bin-{os_key}-vulkan-x64{ext}"]
+    else:
+        main_cands = ["bin-win-cpu-x64.zip" if IS_WIN else "bin-ubuntu-x64.tar.gz"]
+
+    main_asset = None
+    for pat in main_cands:
+        main_asset = next(
+            (a for a in assets
+             if str(a.get("name") or "").endswith(pat)
+             and not str(a.get("name") or "").startswith("cudart-")),
+            None,
+        )
+        if main_asset:
+            break
+
+    cudart_asset = None
+    if main_asset and cudart_cands:
+        for pat in cudart_cands:
+            cudart_asset = next(
+                (a for a in assets
+                 if str(a.get("name") or "").startswith("cudart-")
+                 and str(a.get("name") or "").endswith(pat)),
+                None,
+            )
+            if cudart_asset:
+                break
+    return main_asset, cudart_asset
+
+
+def _extract_archive(archive_path: Path, dest_dir: Path) -> None:
+    import shutil
+    import tarfile
+    import zipfile
+    tmp_extract = dest_dir / "_extract_tmp"
+    if tmp_extract.exists():
+        shutil.rmtree(tmp_extract, ignore_errors=True)
+    tmp_extract.mkdir(parents=True, exist_ok=True)
+    name = archive_path.name.lower()
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            zf.extractall(tmp_extract)
+    else:
+        with tarfile.open(archive_path, "r:gz") as tf:
+            tf.extractall(tmp_extract)
+    for item in tmp_extract.rglob("*"):
+        if item.is_file() or item.is_symlink():
+            target = dest_dir / item.name
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            shutil.move(str(item), str(target))
+            if not IS_WIN and not target.is_symlink() and (target.name.startswith("llama-") or target.suffix == ""):
+                try:
+                    os.chmod(target, 0o755)
+                except OSError:
+                    pass
+    shutil.rmtree(tmp_extract, ignore_errors=True)
+
+
+def install_engine(
+    backend: str = "auto",
+    dest_root: Path | None = None,
+    timeout: float = 180.0,
+) -> dict:
+    """Download and install a prebuilt llama.cpp release into ~/.raptor/engines/."""
+    import shutil
+    import subprocess
+    import urllib.request
+    from .util import home_dir
+
+    chosen = _detect_preferred_backend() if backend in ("auto", "", None) else backend.lower()
+    if chosen not in ("cuda", "vulkan", "cpu"):
+        return {"ok": False, "error": f"unsupported backend: {backend}"}
+
+    releases = _fetch_llamacpp_releases(timeout=15.0)
+    if not releases:
+        return {"ok": False, "error": "could not fetch ggml-org/llama.cpp releases from GitHub"}
+
+    rel = None
+    main_asset = None
+    cudart_asset = None
+    for r in releases:
+        assets = [a for a in (r.get("assets") or []) if isinstance(a, dict)]
+        m_a, c_a = _pick_llamacpp_assets(assets, chosen)
+        if m_a:
+            rel, main_asset, cudart_asset = r, m_a, c_a
+            break
+    if not rel or not main_asset:
+        return {"ok": False, "error": f"no prebuilt {chosen} asset found in recent llama.cpp releases"}
+
+    tag = str(rel.get("tag_name") or "latest")
+    base_root = Path(dest_root) if dest_root else (home_dir() / "engines")
+    target_dir = base_root / f"llama-{tag}-{chosen}"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    for asset in ([main_asset] + ([cudart_asset] if cudart_asset else [])):
+        url = str(asset.get("browser_download_url") or "")
+        aname = str(asset.get("name") or "archive.tar.gz")
+        if not url:
+            continue
+        arc_path = target_dir / aname
+        req = urllib.request.Request(url, headers={"User-Agent": "raptor-engine-installer"})
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp, open(arc_path, "wb") as f:
+            shutil.copyfileobj(resp, f)
+        _extract_archive(arc_path, target_dir)
+        arc_path.unlink(missing_ok=True)
+
+    eng = Engine(target_dir, target_dir.name, "install")
+    if not eng.server:
+        return {"ok": False, "error": f"extracted archive in {target_dir} does not contain llama-server"}
+
+    try:
+        p = subprocess.run([str(eng.server), "--version"], capture_output=True, text=True, timeout=8.0, env=eng.env())
+        rc, out, err = p.returncode, p.stdout or "", p.stderr or ""
+    except Exception as exc:  # noqa: BLE001
+        rc, out, err = -1, "", str(exc)
+    if rc != 0:
+        return {
+            "ok": False,
+            "error": f"llama-server failed to run ({(err or out).strip()[:200]})",
+            "engine_dir": str(target_dir),
+        }
+    ver = (((out or "") + "\n" + (err or "")).strip().splitlines() or [""])[0][:80]
+    return {
+        "ok": True,
+        "tag": tag,
+        "backend": chosen,
+        "engine_dir": str(target_dir),
+        "server": str(eng.server),
+        "version": ver,
+    }

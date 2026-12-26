@@ -342,3 +342,56 @@ def test_engines_fit_params_fallback_and_parse(tmp_path, monkeypatch):
     # Failing binary -> None
     monkeypatch.setattr(eng, "run_capture", lambda cmd, timeout=8.0: (1, "", "error"))
     assert eng.fit_params(e, model_file, 8192, "q8") is None
+
+
+def test_engines_install_engine_and_pick_assets(tmp_path, monkeypatch):
+    import io
+    import tarfile
+    import zipfile
+
+    assets_linux = [
+        {"name": "llama-b9999-bin-ubuntu-cuda-12.8-x64.tar.gz", "browser_download_url": "https://example.invalid/main.tar.gz"},
+        {"name": "cudart-llama-b9999-bin-ubuntu-cuda-12.8-x64.tar.gz", "browser_download_url": "https://example.invalid/cudart.tar.gz"},
+        {"name": "llama-b9999-bin-ubuntu-vulkan-x64.tar.gz", "browser_download_url": "https://example.invalid/vulkan.tar.gz"},
+    ]
+    if not eng.IS_WIN:
+        m_a, c_a = eng._pick_llamacpp_assets(assets_linux, "cuda")
+        assert m_a and m_a["name"].startswith("llama-b9999-bin-ubuntu-cuda")
+        assert c_a and c_a["name"].startswith("cudart-llama-b9999-bin-ubuntu-cuda")
+
+    # Build a tiny fake archive containing llama-server[.exe]
+    srv_name = "llama-server.exe" if eng.IS_WIN else "llama-server"
+    buf = io.BytesIO()
+    if eng.IS_WIN:
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(f"nested/{srv_name}", b"MZ")
+        ext_name = "llama-b9999-bin-win-cpu-x64.zip"
+    else:
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            info = tarfile.TarInfo(f"nested/{srv_name}")
+            data = b"#!/bin/sh\necho 'version: 9999'\n"
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        ext_name = "llama-b9999-bin-ubuntu-x64.tar.gz"
+    archive_bytes = buf.getvalue()
+
+    monkeypatch.setattr(eng, "_fetch_llamacpp_releases", lambda timeout=15.0: [{
+        "tag_name": "b9999",
+        "assets": [{"name": ext_name, "browser_download_url": f"https://example.invalid/{ext_name}"}],
+    }])
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=180.0: FakeResp(archive_bytes))
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: type("P", (), {"returncode": 0, "stdout": "version: b9999", "stderr": ""})())
+
+    res = eng.install_engine(backend="cpu", dest_root=tmp_path / "engines")
+    assert res["ok"] is True
+    assert res["tag"] == "b9999"
+    assert (tmp_path / "engines" / "llama-b9999-cpu" / srv_name).is_file()
