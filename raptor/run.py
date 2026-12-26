@@ -290,9 +290,17 @@ def run_with_verify(chat_fn: Callable[[dict[str, Any]], dict[str, Any]],
             ok2, _, err2 = verify_json(rep_text)
             if ok2 or rep_text.strip():
                 res = rep
-                res["verify"] = {"mode": "json", "ok": ok2, "repaired": True, "error": err2}
+                res["verify"] = {
+                    "mode": "json", "ok": ok2, "repaired": True, "error": err2,
+                    "initial_output": text, "initial_error": err,
+                }
                 return res
-        res["verify"] = {"mode": "json", "ok": ok, "repaired": False, "error": err}
+            res["verify"] = {
+                "mode": "json", "ok": ok, "repaired": False, "error": err,
+                "initial_output": text, "initial_error": err,
+            }
+        else:
+            res["verify"] = {"mode": "json", "ok": True, "repaired": False, "error": None}
     elif v_mode == "code":
         ok, err = verify_python_code(text)
         if not ok:
@@ -306,9 +314,146 @@ def run_with_verify(chat_fn: Callable[[dict[str, Any]], dict[str, Any]],
             ok2, err2 = verify_python_code(rep_text)
             if ok2 or rep_text.strip():
                 res = rep
-                res["verify"] = {"mode": "code", "ok": ok2, "repaired": True, "error": err2}
+                res["verify"] = {
+                    "mode": "code", "ok": ok2, "repaired": True, "error": err2,
+                    "initial_output": text, "initial_error": err,
+                }
                 return res
-        res["verify"] = {"mode": "code", "ok": ok, "repaired": False, "error": err}
+            res["verify"] = {
+                "mode": "code", "ok": ok, "repaired": False, "error": err,
+                "initial_output": text, "initial_error": err,
+            }
+        else:
+            res["verify"] = {"mode": "code", "ok": True, "repaired": False, "error": None}
     else:
         res["verify"] = {"mode": "none", "ok": True}
     return res
+
+
+def _accumulate_usage(acc: dict[str, int], cur: dict[str, Any] | None) -> dict[str, int]:
+    if not isinstance(cur, dict):
+        return acc
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        v = cur.get(k)
+        if isinstance(v, (int, float)):
+            acc[k] = acc.get(k, 0) + int(v)
+    return acc
+
+
+def run_tool_loop(url: str, payload: dict[str, Any], *, api_key: str | None = None,
+                  timeout: float = 60.0, tools_profile: str = "safe",
+                  allow_exec: bool = False, allow_net: bool = False,
+                  max_steps: int = 8, workspace: str | Path | None = None,
+                  cfg: Any = None) -> dict[str, Any]:
+    """Run an agentic tool-calling loop against an OpenAI-compatible /v1/chat/completions server."""
+    from . import tools as raptor_tools
+
+    schema = raptor_tools.tools_schema(tools_profile, cfg=cfg)
+    ctx = raptor_tools.ToolContext(
+        workspace=Path(workspace) if workspace else Path.cwd(),
+        allow_exec=allow_exec,
+        allow_net=allow_net,
+    )
+    messages: list[dict[str, Any]] = list(payload.get("messages") or [])
+    base_payload = dict(payload)
+    if schema:
+        base_payload["tools"] = schema
+        base_payload.setdefault("tool_choice", "auto")
+
+    tool_trace: list[dict[str, Any]] = []
+    total_usage: dict[str, int] = {}
+    last_timings: dict[str, Any] = {}
+    last_content = ""
+    steps_limit = max(1, int(max_steps))
+
+    for step in range(steps_limit):
+        step_payload = dict(base_payload)
+        step_payload["messages"] = list(messages)
+
+        resp = post_chat(url, step_payload, api_key=api_key, timeout=timeout)
+        _accumulate_usage(total_usage, resp.get("usage"))
+        if resp.get("timings"):
+            last_timings = resp["timings"]
+        last_content = resp.get("content") or ""
+
+        choice_msg = ((resp.get("response") or {}).get("choices") or [{}])[0].get("message")
+        msg_obj: dict[str, Any] = dict(choice_msg) if isinstance(choice_msg, dict) else {"content": last_content}
+        if not msg_obj.get("content") and last_content:
+            msg_obj["content"] = last_content
+
+        calls = raptor_tools.extract_tool_calls(msg_obj)
+
+        # Retry malformed tool JSON up to 2x at temperature=0.0
+        malformed_retries = 0
+        while calls and any(c.get("parse_error") for c in calls) and malformed_retries < 2:
+            malformed_retries += 1
+            errs = "; ".join(f"{c.get('name') or '?'}: {c.get('parse_error')}" for c in calls if c.get("parse_error"))
+            retry_msgs = list(messages) + [
+                {"role": "assistant", "content": msg_obj.get("content") or ""},
+                {"role": "user", "content": f"Your tool call JSON was malformed ({errs}). Re-emit the tool call as valid JSON only."},
+            ]
+            retry_payload = dict(base_payload)
+            retry_payload["messages"] = retry_msgs
+            retry_payload["temperature"] = 0.0
+            resp = post_chat(url, retry_payload, api_key=api_key, timeout=timeout)
+            _accumulate_usage(total_usage, resp.get("usage"))
+            if resp.get("timings"):
+                last_timings = resp["timings"]
+            last_content = resp.get("content") or ""
+            choice_msg = ((resp.get("response") or {}).get("choices") or [{}])[0].get("message")
+            msg_obj = dict(choice_msg) if isinstance(choice_msg, dict) else {"content": last_content}
+            if not msg_obj.get("content") and last_content:
+                msg_obj["content"] = last_content
+            calls = raptor_tools.extract_tool_calls(msg_obj)
+
+        if not calls:
+            return {
+                "ok": True,
+                "content": last_content,
+                "tool_trace": tool_trace,
+                "usage": total_usage,
+                "timings": last_timings,
+                "steps": step + 1,
+            }
+
+        if any(c.get("parse_error") for c in calls):
+            return {
+                "ok": False,
+                "error": "malformed tool call JSON after retries",
+                "content": last_content,
+                "tool_trace": tool_trace,
+                "usage": total_usage,
+                "timings": last_timings,
+                "steps": step + 1,
+            }
+
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": msg_obj.get("content") or ""}
+        if msg_obj.get("tool_calls"):
+            assistant_msg["tool_calls"] = msg_obj["tool_calls"]
+        messages.append(assistant_msg)
+
+        for tc in calls:
+            result = raptor_tools.run_tool(tc["name"], tc["arguments"], ctx=ctx, cfg=cfg)
+            tool_trace.append({
+                "step": step + 1,
+                "id": tc["id"],
+                "name": tc["name"],
+                "arguments": tc["arguments"],
+                "result": result,
+            })
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "name": tc["name"],
+                "content": json.dumps(result, ensure_ascii=False),
+            })
+
+    return {
+        "ok": True,
+        "content": last_content,
+        "tool_trace": tool_trace,
+        "usage": total_usage,
+        "timings": last_timings,
+        "steps": steps_limit,
+        "max_steps_reached": True,
+    }

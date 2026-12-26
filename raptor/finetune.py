@@ -197,7 +197,9 @@ def export_dataset(tasks: list[dict[str, Any]] | None = None, out: str | Path | 
         fmts = ["sft", "dpo"]
     else:
         raise ValueError("format must be one of: sft, dpo, both")
-    tasks = learn.load_tasks() if tasks is None else list(tasks)
+    tasks_list = learn.load_tasks() if tasks is None else list(tasks)
+    mistakes_list = learn.list_mistakes(limit=0) if tasks is None else []
+    tasks = tasks_list
     try:
         min_score = float(min_score)
     except (TypeError, ValueError):
@@ -213,6 +215,26 @@ def export_dataset(tasks: list[dict[str, Any]] | None = None, out: str | Path | 
 
     sft: dict[str, dict[str, Any]] = {}
     dpo: dict[str, dict[str, Any]] = {}
+
+    def _add_verified_repair(prompt: str, final_text: str, initial_output: str) -> None:
+        if not prompt or not final_text or _REFUSAL_RE.match(final_text):
+            return
+        if "sft" in fmts:
+            key = hashlib.sha1((prompt + "\x00" + final_text).encode("utf-8", "replace")).hexdigest()
+            sft[key] = {
+                "messages": [{"role": "user", "content": prompt},
+                             {"role": "assistant", "content": final_text}],
+                "source": "verified_repair",
+            }
+        if "dpo" in fmts and initial_output and initial_output != final_text and not _REFUSAL_RE.match(initial_output):
+            key = hashlib.sha1((prompt + "\x00" + final_text + "\x00" + initial_output).encode("utf-8", "replace")).hexdigest()
+            dpo[key] = {
+                "prompt": [{"role": "user", "content": prompt}],
+                "chosen": final_text,
+                "rejected": initial_output,
+                "source": "verified_repair",
+            }
+
     for rec in tasks:
         if not isinstance(rec, dict):
             _skip("not_a_task")
@@ -221,6 +243,11 @@ def export_dataset(tasks: list[dict[str, Any]] | None = None, out: str | Path | 
         answer = str(rec.get("output") or "").strip()
         if not prompt or not answer:
             _skip("empty")
+            continue
+        verify = rec.get("verify") if isinstance(rec.get("verify"), dict) else None
+        if verify and verify.get("repaired") is True:
+            init_out = str(verify.get("initial_output") or (rec.get("draft") or {}).get("text") or "").strip()
+            _add_verified_repair(prompt, answer, init_out)
             continue
         q = _score_of_task(rec)
         if q is None:
@@ -259,6 +286,14 @@ def export_dataset(tasks: list[dict[str, Any]] | None = None, out: str | Path | 
             if key not in dpo:
                 dpo[key] = {"prompt": [{"role": "user", "content": prompt}], "chosen": answer,
                             "rejected": draft_text}
+
+    for m in mistakes_list:
+        if not isinstance(m, dict):
+            continue
+        prompt = str(m.get("prompt") or "").strip()
+        corr = str(m.get("corrected_output") or "").strip()
+        init_out = str(m.get("initial_output") or "").strip()
+        _add_verified_repair(prompt, corr, init_out)
 
     if not sft and not dpo:
         return {"ok": False, "error": "no qualifying tasks in the learning journal (need scored answers"
@@ -1039,6 +1074,128 @@ def run_train(cfg: Any = None, model: str | None = None, data: str | None = None
         out["gguf_result"] = {"error": gguf_res.get("error"), "log": gguf_res.get("log"),
                               "tail": gguf_res.get("tail")}
     return out
+
+
+def _resolve_auto_model(cfg: Any = None, model: str | None = None) -> str:
+    """Resolve base model from arg -> cfg.train.base_model -> active local GGUF's raptor-pull.json repo."""
+    m = str(model or "").strip()
+    if m:
+        return m
+    tc = train_cfg(cfg)
+    bm = str(tc.get("base_model") or "").strip()
+    if bm:
+        return bm
+    from .gguf import auto_pick, scan_models
+    from .pull import read_manifest
+    from .util import models_roots
+
+    models = scan_models(use_cache=True)
+    picked = None
+    pref = ""
+    try:
+        pref = str((cfg.get("model") if cfg is not None else "") or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        pref = ""
+    if pref and models:
+        for cand in models:
+            if pref in cand.id.lower() or pref in cand.name.lower() or pref in cand.path.lower():
+                picked = cand
+                break
+    if picked is None and models:
+        picked = auto_pick(models)
+    if picked is not None:
+        man = read_manifest(Path(picked.path).parent)
+        repo = str(man.get("repo") or "").strip()
+        if repo:
+            return repo
+    for root in models_roots():
+        if not root.is_dir():
+            continue
+        for folder in [root, *(p for p in sorted(root.iterdir()) if p.is_dir())]:
+            man = read_manifest(folder)
+            repo = str(man.get("repo") or "").strip()
+            if repo:
+                return repo
+    return ""
+
+
+def auto_train(cfg: Any = None, model: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+    """Autonomous self-learning & fine-tuning loop:
+
+    1. Reflect on recent mistakes/failures and commit anti-bug lessons.
+    2. Export SFT + DPO datasets (including verified repairs).
+    3. Resolve base model from arg -> train.base_model -> active local GGUF's raptor-pull.json repo.
+    4. If dry_run, return plan summary; else run train -> eval_adapter -> convert_to_gguf -> use_adapter.
+    """
+    from . import learn
+
+    reflect_res = learn.reflect_mistakes()
+    export_res = export_dataset(fmt="both")
+    if not export_res.get("ok"):
+        return {
+            "ok": False,
+            "stage": "export",
+            "error": export_res.get("error") or "dataset export failed",
+            "reflect": reflect_res,
+            "export": export_res,
+        }
+
+    resolved_model = _resolve_auto_model(cfg, model=model)
+    if not resolved_model:
+        return {
+            "ok": False,
+            "stage": "model",
+            "error": "no base model found: pass model=..., set train.base_model, or pull a local GGUF with a raptor-pull.json repo",
+            "reflect": reflect_res,
+            "export": export_res,
+        }
+
+    data_dir = export_res.get("dir")
+    if dry_run:
+        plan = run_train(cfg=cfg, model=resolved_model, data=data_dir, dry_run=True)
+        return {
+            "ok": bool(plan.get("ok")),
+            "dry_run": True,
+            "model": resolved_model,
+            "dataset": data_dir,
+            "reflect": reflect_res,
+            "export": export_res,
+            "plan": plan,
+            "error": plan.get("error"),
+        }
+
+    train_res = run_train(cfg=cfg, model=resolved_model, data=data_dir, dry_run=False, no_gguf=True)
+    if not train_res.get("ok"):
+        return {
+            "ok": False,
+            "stage": "train",
+            "model": resolved_model,
+            "dataset": data_dir,
+            "reflect": reflect_res,
+            "export": export_res,
+            "train": train_res,
+            "error": train_res.get("error") or "training failed",
+        }
+
+    aid = str(train_res["adapter"])
+    eval_res = eval_adapter(aid, cfg=cfg)
+    gguf_res = convert_to_gguf(aid, cfg=cfg)
+    passed = eval_res.get("passed") if eval_res.get("ok") else (train_res.get("eval") or {}).get("passed")
+    activation = use_adapter(aid) if passed else None
+    return {
+        "ok": True,
+        "dry_run": False,
+        "model": resolved_model,
+        "adapter": aid,
+        "dataset": data_dir,
+        "reflect": reflect_res,
+        "export": export_res,
+        "train": train_res,
+        "eval": eval_res,
+        "gguf": gguf_res,
+        "activated": bool(activation and activation.get("ok")),
+        "activation": activation,
+    }
 
 
 # ---------------------------------------------------------------- status / explain

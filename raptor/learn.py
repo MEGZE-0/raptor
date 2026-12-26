@@ -183,6 +183,10 @@ def tasks_path() -> Path:
     return learn_dir() / "tasks.jsonl"
 
 
+def mistakes_path() -> Path:
+    return learn_dir() / "mistakes.jsonl"
+
+
 def history_dir() -> Path:
     return learn_dir() / "history"
 
@@ -864,6 +868,217 @@ def refine_prompt(prompt: str, draft: str) -> str:
             "Write the improved final answer only.")
 
 
+# ---------------------------------------------------------------- mistakes / anti-bug reflection
+
+def _mistake_lesson(prompt: str, error: str, corrected_output: str) -> dict[str, Any]:
+    """Build a concise deterministic anti-bug lesson from a verified mistake/repair pair."""
+    keys = _topic_keys(prompt)[:3]
+    topic = ", ".join(keys)
+    err_s = re.sub(r"\s+", " ", str(error or "").strip()).strip("\"'` ")[:120]
+    if err_s and topic:
+        instr = f"For {topic}: avoid '{err_s}' and verify the output before returning."
+    elif err_s:
+        instr = f"Avoid '{err_s}' and verify the corrected output before returning."
+    elif topic:
+        instr = f"For {topic}: double-check correctness and completeness before returning."
+    else:
+        instr = "Verify output correctness and fix potential errors before returning."
+    name = slug_name("anti-bug-" + ("-".join(keys[:2]) if keys else _auto_name(instr)), 32)
+    return {"name": name, "lesson": instr[:MAX_INSTRUCTION], "tags": ["anti-bug"], "confidence": 0.75}
+
+
+def record_mistake(prompt: str, initial_output: str, error: str,
+                   corrected_output: str = "", model: str = "") -> dict[str, Any]:
+    """Save a verified mistake/repair pair to mistakes.jsonl and add an anti-bug lesson if repaired."""
+    at = time.time()
+    p_str = str(prompt or "")[:4000]
+    init_str = str(initial_output or "")[:8000]
+    err_str = str(error or "")[:2000]
+    corr_str = str(corrected_output or "").strip()[:8000]
+    mid = "m-" + datetime.fromtimestamp(at).strftime("%Y%m%d-%H%M%S") + "-" + \
+        hashlib.sha1(f"{at}|{p_str}|{err_str}".encode("utf-8", "replace")).hexdigest()[:6]
+    rec: dict[str, Any] = {
+        "id": mid,
+        "at": at,
+        "model": str(model or ""),
+        "prompt": p_str,
+        "initial_output": init_str,
+        "error": err_str,
+        "corrected_output": corr_str,
+        "repaired": bool(corr_str),
+    }
+    mp = mistakes_path()
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    with mp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    lesson_out: dict[str, Any] | None = None
+    change: dict[str, Any] | None = None
+    if corr_str:
+        cand = _mistake_lesson(p_str, err_str, corr_str)
+        pb = load_playbook()
+        pb2, change = add_skill(
+            pb, name=cand["name"], instruction=cand["lesson"],
+            tags=["anti-bug"], confidence=float(cand["confidence"]),
+            source=f"mistake:{mid}", reason=f"anti-bug: {cand['name']}", commit_now=True,
+        )
+        if change is not None:
+            sk = change["skill"]
+            lesson_out = {
+                "id": sk["id"], "name": sk["name"], "instruction": sk["instruction"],
+                "tags": sk["tags"], "confidence": sk["confidence"], "action": change["action"],
+            }
+    return {"ok": True, "id": mid, "record": rec, "lesson": lesson_out, "change": change}
+
+
+def list_mistakes(limit: int = 20) -> list[dict[str, Any]]:
+    """Return recent logged mistakes from mistakes.jsonl."""
+    p = mistakes_path()
+    if not p.is_file():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    out.append(rec)
+    except OSError:
+        return []
+    lim = int(limit) if limit is not None else 20
+    return out[-lim:] if lim > 0 else out
+
+
+def _is_failing_task(rec: dict[str, Any]) -> bool:
+    score = _score_of(rec)
+    if score is not None and score < 55:
+        return True
+    v = rec.get("verify")
+    if isinstance(v, dict):
+        if v.get("ok") is False or bool(v.get("repaired")):
+            return True
+    if rec.get("finish_reason") == "length":
+        return True
+    return False
+
+
+def _synthesize_group_lesson(topic: str, items: list[dict[str, Any]], post_fn: Any = None) -> dict[str, Any] | None:
+    """Synthesize a concise anti-bug lesson for a group of failing tasks/mistakes."""
+    if post_fn is not None:
+        try:
+            from .run import build_payload
+            samples = []
+            for it in items[:4]:
+                err = it.get("error") or (it.get("verify") or {}).get("error") or ""
+                fr = it.get("finish_reason") or ""
+                q = _score_of(it)
+                samples.append(f"- prompt: {str(it.get('prompt') or '')[:180]} | score={q} finish={fr} error={str(err)[:120]}")
+            sys_msg = (
+                "You synthesize one concise anti-bug rule from recurring failures. Reply with strict JSON only: "
+                '{"keep": true, "name": "short-kebab-name", "lesson": "one imperative sentence (max 200 chars)", '
+                '"tags": ["anti-bug"], "confidence": 0.75}.'
+            )
+            usr_msg = f"Topic: {topic}\nFailures ({len(items)}):\n" + "\n".join(samples)
+            payload = build_payload(
+                messages=[{"role": "system", "content": sys_msg}, {"role": "user", "content": usr_msg}],
+                max_tokens=180, temperature=0.2, think=False,
+            )
+            res = post_fn(payload)
+            content = str(res.get("content") or res.get("reasoning") or "") if isinstance(res, dict) else str(res or "")
+            parsed = parse_reflection(content)
+            if parsed and parsed.get("keep") is not False and parsed.get("lesson"):
+                tags = list(dict.fromkeys(["anti-bug"] + list(parsed.get("tags") or [])))[:5]
+                return {
+                    "name": parsed.get("name") or slug_name(f"anti-bug-{topic}", 32),
+                    "lesson": str(parsed["lesson"])[:MAX_INSTRUCTION],
+                    "tags": tags,
+                    "confidence": float(parsed.get("confidence", 0.75)),
+                }
+        except Exception:  # noqa: BLE001
+            pass
+
+    errors = [str(it.get("error") or (it.get("verify") or {}).get("error") or "").strip() for it in items]
+    errors = [e for e in errors if e]
+    has_len = any(it.get("finish_reason") == "length" for it in items)
+    has_verify_fail = any(isinstance(it.get("verify"), dict) and it["verify"].get("ok") is False for it in items)
+    if has_len:
+        instr = f"For {topic}: lead with the core answer and stay concise to avoid truncation."
+    elif errors:
+        err_s = re.sub(r"\s+", " ", errors[0])[:100]
+        instr = f"For {topic}: avoid '{err_s}' and validate the output before returning."
+    elif has_verify_fail:
+        instr = f"For {topic}: verify output against all constraints before returning."
+    else:
+        instr = f"For {topic}: provide a complete, well-structured answer addressing every key term."
+    conf = min(0.9, 0.65 + 0.05 * len(items))
+    return {
+        "name": slug_name(f"anti-bug-{topic}", 32),
+        "lesson": instr[:MAX_INSTRUCTION],
+        "tags": ["anti-bug"],
+        "confidence": round(conf, 2),
+    }
+
+
+def reflect_mistakes(post_fn: Any = None, limit: int = 30) -> dict[str, Any]:
+    """Scan recent tasks.jsonl + mistakes.jsonl for failures, group by topic, and commit anti-bug rules."""
+    lim = max(1, int(limit or 30))
+    tasks = load_tasks(lim)
+    mistakes = list_mistakes(lim)
+    checked = len(tasks) + len(mistakes)
+
+    failing: list[dict[str, Any]] = [t for t in tasks if _is_failing_task(t)] + list(mistakes)
+    if not failing:
+        return {"ok": True, "checked": checked, "lessons_added": 0, "lessons": []}
+
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for item in failing:
+        keys = _topic_keys(str(item.get("prompt") or ""))
+        topic = keys[0] if keys else "general"
+        groups.setdefault(topic, []).append(item)
+
+    pb = load_playbook()
+    cur_pb = pb
+    added_lessons: list[dict[str, Any]] = []
+    added_count = 0
+    reinforced_count = 0
+    for topic, items in groups.items():
+        cand = _synthesize_group_lesson(topic, items, post_fn=post_fn)
+        if not cand or not str(cand.get("lesson") or "").strip():
+            continue
+        pb2, ch = add_skill(
+            cur_pb, name=cand["name"], instruction=cand["lesson"],
+            tags=cand.get("tags") or ["anti-bug"], confidence=float(cand.get("confidence", 0.7)),
+            source="reflect_mistakes", reason=None, commit_now=False,
+        )
+        if ch is not None:
+            cur_pb = pb2
+            sk = ch["skill"]
+            if ch.get("action") == "added":
+                added_count += 1
+            else:
+                reinforced_count += 1
+            added_lessons.append({
+                "id": sk["id"], "name": sk["name"], "instruction": sk["instruction"],
+                "tags": sk["tags"], "confidence": sk["confidence"], "action": ch["action"],
+                "topic": topic, "occurrences": len(items),
+            })
+
+    if added_count > 0:
+        commit(pb, cur_pb["skills"], reason=f"reflect_mistakes: {added_count} anti-bug lesson(s)",
+               prev=int(pb.get("version") or 0), based_on=int(pb.get("version") or 0))
+    elif reinforced_count > 0:
+        cur_pb["updated"] = time.time()
+        _persist(cur_pb)
+
+    return {"ok": True, "checked": checked, "lessons_added": added_count, "lessons": added_lessons}
+
+
 # ---------------------------------------------------------------- finish a task
 
 def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = "",
@@ -872,6 +1087,7 @@ def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = ""
                 draft: dict[str, Any] | None = None, enhance: dict[str, Any] | None = None,
                 injected: list[str] | None = None, lesson: dict[str, Any] | None = None,
                 lesson_source: str = "", reflect_error: str | None = None,
+                verify: dict[str, Any] | None = None,
                 window: int = 20, max_skills: int = 24) -> dict[str, Any]:
     """Record one task, update the smart rate and (when a lesson is given) the playbook.
 
@@ -904,6 +1120,8 @@ def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = ""
         rec["draft"] = draft
     if enhance:
         rec["enhance"] = enhance
+    if verify is not None:
+        rec["verify"] = verify
 
     change: dict[str, Any] | None = None
     lesson_out: dict[str, Any] | None = None
@@ -954,6 +1172,14 @@ def finish_task(prompt: str, output: str, *, model: str = "", model_id: str = ""
     if reflect_error:
         rec["reflect_error"] = str(reflect_error)[:300]
     append_task(rec)
+
+    if isinstance(verify, dict) and (verify.get("repaired") or verify.get("ok") is False):
+        init_out = str(verify.get("initial_output") or (draft.get("text") if isinstance(draft, dict) else "") or text)
+        err_msg = str(verify.get("error") or verify.get("reason") or
+                      ("verification failed" if verify.get("ok") is False else "repaired output"))
+        corr_out = text if verify.get("repaired") else str(verify.get("corrected_output") or "")
+        record_mistake(prompt=prompt, initial_output=init_out, error=err_msg,
+                       corrected_output=corr_out, model=model)
 
     return {
         "enabled": True, "task": rec, "quality": q, "lesson": lesson_out, "change": change,

@@ -298,3 +298,30 @@ def list_devices(engine: Engine, timeout: float = 6.0) -> tuple[bool, list[str]]
     # first run on Windows sometimes prints only "Available devices:" header
     ok = rc == 0 or bool(devs)
     return ok, (devs or lines[:8])
+
+
+def fit_params(engine: Engine | None, model_path: Path | str, ctx: int = 8192, kv: str = "q8",
+               timeout: float = 8.0) -> dict | None:
+    """Probe `llama-fit-params` when present; returns parsed fit dict or None on unavailable/failure."""
+    if not engine:
+        return None
+    bin_path = engine.binary("llama-fit-params")
+    if not bin_path or not Path(model_path).is_file():
+        return None
+    kv_arg = "q8_0" if kv in ("q8", "q8_0", "lowloss", "q8_q4") else ("q4_0" if kv in ("q4", "q4_0") else kv)
+    cmd = [str(bin_path), "-m", str(model_path), "-c", str(int(ctx)), "-ctk", kv_arg, "-ctv", kv_arg]
+    try:
+        rc, out, err = run_capture(cmd, timeout)
+    except Exception:  # noqa: BLE001
+        return None
+    if rc != 0:
+        return None
+    text = (out or "") + "\n" + (err or "")
+    res: dict[str, object] = {"raw": text.strip()}
+    m_ngl = re.search(r"(?:-ngl|--gpu-layers)\s+(\d+)", text)
+    if m_ngl:
+        res["gpu_layers"] = int(m_ngl.group(1))
+    m_ctx = re.search(r"(?:-c|--ctx-size)\s+(\d+)", text)
+    if m_ctx:
+        res["ctx"] = int(m_ctx.group(1))
+    return res if ("gpu_layers" in res or "ctx" in res) else None

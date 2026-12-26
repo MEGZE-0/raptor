@@ -319,6 +319,40 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/train":
                 from . import finetune
                 return self._json(finetune.status_dict(cfg))
+            if path == "/api/update/check":
+                from . import updater
+                force = qs.get("force", ["0"])[0] in ("1", "true", "yes")
+                return self._json(updater.check_for_update(force=force))
+            if path == "/api/tools":
+                from . import tools
+                prof = (qs.get("profile", ["all"])[0] or "all").strip()
+                specs = tools.list_tools(prof, cfg=cfg)
+                items = [
+                    t if isinstance(t, dict) else {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters_schema": t.parameters_schema,
+                        "risk": t.risk,
+                    }
+                    for t in specs
+                ]
+                return self._json({"ok": True, "profile": prof, "tools": items})
+            if path == "/api/connect":
+                from . import connect
+                target = (qs.get("target", [""])[0] or "").strip()
+                if not target or target == "list":
+                    return self._json({"ok": True, "targets": connect.list_targets()})
+                model = (qs.get("model", [""])[0] or "").strip() or None
+                port_s = (qs.get("port", [""])[0] or "").strip()
+                port = int(port_s) if port_s.isdigit() else None
+                project = qs.get("project", ["0"])[0] in ("1", "true", "yes")
+                res = connect.build_connection(target, cfg, model=model, port=port, project=project)
+                return self._json(res, 200 if res.get("ok", True) else 400)
+            if path == "/api/import/discover":
+                from . import importer
+                src = (qs.get("source", ["auto"])[0] or "auto").strip()
+                items = importer.discover_external_models(source=src)
+                return self._json({"ok": True, "source": src, "count": len(items), "models": items})
             if path in ("/favicon.ico", "/favicon.svg"):
                 return self._send(200, brand.favicon_svg().encode("utf-8"), "image/svg+xml")
             if path == "/logo.svg":
@@ -402,8 +436,10 @@ class Handler(BaseHTTPRequestHandler):
                         plan2 = plan_model(m, _profile(), ctx, plan.get("kv") or cfg.get("kv"),
                                            parallel=int(cfg.get("parallel") or 1))
                     turbo_profile = body.get("turbo_profile")
+                    run_cfg = cfg
                     if turbo_profile in ("auto", "speed", "smart", "max-ctx"):
                         plan2["turbo_profile"] = turbo_profile
+                        run_cfg = Config(dict(cfg.data, turbo_profile=turbo_profile))
                     flash_attn = body.get("flash_attn")
                     flags = list(plan2.get("flags") or [])
                     if flash_attn is False:
@@ -414,22 +450,70 @@ class Handler(BaseHTTPRequestHandler):
                     draft_model = body.get("draft_model")
                     if isinstance(draft_model, str) and draft_model.strip():
                         plan2["draft_model"] = draft_model.strip()
+                    import inspect
+                    srv_params = inspect.signature(srv.start).parameters
                     start_kw: dict[str, Any] = {
                         "port": int(body.get("port") or cfg.get("port") or 8080),
                         "ctx": ctx,
                         "wait": False,
                     }
-                    if plan2.get("draft_model"):
-                        import inspect
-                        if "draft_model" in inspect.signature(srv.start).parameters:
-                            start_kw["draft_model"] = plan2["draft_model"]
-                    st = srv.start(e.dir, plan2, cfg, **start_kw)
+                    if flash_attn is False:
+                        if "disable_flags" in srv_params:
+                            start_kw["disable_flags"] = ["-fa"]
+                        elif "extra" in srv_params:
+                            start_kw["extra"] = ["-fa", "off"]
+                    if plan2.get("draft_model") and "draft_model" in srv_params:
+                        start_kw["draft_model"] = plan2["draft_model"]
+                    st = srv.start(e.dir, plan2, run_cfg, **start_kw)
                 return self._json(st)
             if path == "/api/server/stop":
                 from . import server as srv
                 with _lock:
                     res = srv.stop()
                 return self._json(res)
+            if path == "/api/update/apply":
+                from . import updater
+                with _lock:
+                    res = updater.apply_update(yes=True)
+                return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/tools/test":
+                from . import tools
+                name = str(body.get("name") or "").strip()
+                if not name:
+                    return self._json({"ok": False, "error": "tool name is required"}, 400)
+                t_args = body.get("args") if isinstance(body.get("args"), dict) else {}
+                t_ctx = tools.ToolContext(
+                    allow_exec=bool(body.get("allow_exec", False)),
+                    allow_net=bool(body.get("allow_net", False)),
+                )
+                res = tools.run_tool(name, t_args, ctx=t_ctx, cfg=cfg)
+                return self._json(res, 200 if res.get("ok", True) else 400)
+            if path == "/api/connect/apply":
+                from . import connect
+                target = str(body.get("target") or "").strip()
+                if not target:
+                    return self._json({"ok": False, "error": "target is required"}, 400)
+                res = connect.apply_connection(
+                    target, cfg,
+                    model=(str(body["model"]).strip() if body.get("model") else None),
+                    port=(int(body["port"]) if body.get("port") else None),
+                    project=bool(body.get("project", False)),
+                )
+                return self._json(res, 200 if res.get("ok") else 400)
+            if path == "/api/import":
+                from . import importer
+                src_path = str(body.get("source_or_path") or body.get("path") or body.get("target") or "").strip()
+                if not src_path:
+                    return self._json({"ok": False, "error": "source_or_path is required"}, 400)
+                with _lock:
+                    res = importer.import_model(
+                        src_path, cfg,
+                        source=str(body.get("source") or "auto"),
+                        mode=str(body.get("mode") or "link"),
+                        name=(str(body["name"]).strip() if body.get("name") else None),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                return self._json(res, 200 if res.get("ok") else 400)
             if path == "/api/chat":
                 from . import server as srv
                 st = srv.running_state()
@@ -535,7 +619,7 @@ input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);bo
 </style></head><body>
 <header><img src="/favicon.svg" alt="RAPTOR" width="34" height="34" style="image-rendering:pixelated;border-radius:8px"><h1><b style="color:var(--amber)">RAPTOR</b> <span class="sub" id="ver"></span></h1><span class="sub">Local inference, evolved. · Your Local AI Cockpit</span>
 <div class="row" style="margin-left:12px"><span class="dot off" id="srvdot"></span><span class="sub" id="srvlabel">AI server: checking…</span></div>
-<nav><a href="/atlas" id="atlLink" style="display:none">Atlas ↗</a><a href="/console">Console</a><button onclick="loadAll()">Refresh</button></nav></header>
+<nav><button id="updateBadge" style="display:none;border-color:var(--green);color:var(--green);font-weight:600" onclick="applyUpdate()"></button><a href="/atlas" id="atlLink" style="display:none">Atlas ↗</a><a href="/console">Console</a><button onclick="loadAll()">Refresh</button></nav></header>
 <main>
  <div class="card span12 hero" id="hero">
   <div class="hero-left">
@@ -581,6 +665,21 @@ input,select{background:#0b0f13;border:1px solid var(--line);color:var(--ink);bo
 
  <div class="card span8"><h2>PC Health Check</h2><div class="row" style="margin-bottom:8px"><button class="act" onclick="runDoctor(false)">Run Full Check</button><button class="act" onclick="runDoctor(true)">Quick Check</button><span class="sub" id="docsum"></span></div><div id="doc"></div></div>
  <div class="card span4"><h2>Top Apps Using Memory</h2><div id="top" class="sub">loading…</div><h2 style="margin-top:14px">Memory Clean Log</h2><div id="ramlog" class="sub">no cleans logged yet</div></div>
+
+ <div class="card span12" id="connectCard"><h2>Connect Any Agent / Harness <span class="sub">Use your local RAPTOR model in external coding agents</span></h2>
+  <div class="row" style="margin-bottom:8px">
+   <button class="pillbtn active" data-conn="hermes" onclick="loadConnect('hermes',this)">Hermes</button>
+   <button class="pillbtn" data-conn="claude-code" onclick="loadConnect('claude-code',this)">Claude Code</button>
+   <button class="pillbtn" data-conn="codex" onclick="loadConnect('codex',this)">Codex / Colix</button>
+   <button class="pillbtn" data-conn="cline" onclick="loadConnect('cline',this)">Cline</button>
+   <button class="pillbtn" data-conn="opencode" onclick="loadConnect('opencode',this)">OpenCode</button>
+   <button class="pillbtn" data-conn="openai" onclick="loadConnect('openai',this)">OpenAI</button>
+   <button class="act" style="margin-left:auto" onclick="discoverImports()">Import from Ollama / LM Studio / HF</button>
+  </div>
+  <div class="row" style="margin-bottom:6px"><span class="sub" id="connPath">Select a harness above</span><button class="act" onclick="copyConnect()">Copy</button><button class="act primary" onclick="applyConnect()">Apply</button><span class="sub" id="connMsg"></span></div>
+  <pre id="connPreview" style="margin:0;max-height:200px">Loading connection snippet…</pre>
+  <div id="importBox" style="margin-top:10px;display:none"></div>
+ </div>
 </main>
 <script>
 const $=id=>document.getElementById(id);const fmtMiB=m=>m==null?'—':(m>=1024?(m/1024).toFixed(1)+' GB':m+' MiB');
@@ -612,7 +711,7 @@ function renderHero(){const rows=[...LAST.models].sort((a,b)=>(b.score||0)-(a.sc
 function launchBestModel(){if(LAST.best&&LAST.best.path)srvStart(LAST.best.path)}
 async function scanFullPC(){const btn=$('scanBtn');const prev=btn.textContent;btn.disabled=true;btn.textContent='Scanning drives…';try{const r=await api('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});btn.textContent=`Found ${r.count} model(s)`;await loadModels();setTimeout(()=>{btn.textContent=prev;btn.disabled=false},2500)}catch(e){alert('Scan failed: '+e.message);btn.textContent=prev;btn.disabled=false}}
 async function loadModels(){try{const ctx=$('ctxsel').value,kv=$('kvsel').value;const d=await api('/api/models?ctx='+ctx+'&kv='+kv);LAST.models=d.models;$('mcount').textContent=d.count+' models';renderHero();renderModels()}catch(e){$('mbody').innerHTML='<tr><td colspan="9" class="fail">'+esc(e.message)+'</td></tr>'}}
-function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=[...LAST.models].filter(m=>!q||(m.name+' '+m.category+' '+(m.purpose_plain||'')+' '+(m.rating||'')+' '+m.folder+' '+(m.path||'')+' '+m.placement).toLowerCase().includes(q)).sort((a,b)=>(b.score||0)-(a.score||0));$('mbody').innerHTML=rows.map(m=>`<tr><td class="mono">${scoreBar(m.score)}</td><td>${ratingPill(m.rating)}</td><td><b>${esc(m.name)}</b><div class="sub">${esc(m.folder||'')}</div></td><td class="mono sub" style="max-width:260px;word-break:break-all">${esc(m.path||'')}</td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${esc(m.purpose_plain||m.category||'General Chat')}</td><td>${esc(m.speed_plain||m.speed_label||'—')}</td><td class="sub" style="max-width:300px">${esc(m.plain_reason||m.verdict||'')}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${m.path.replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')">Launch</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="sub">No local models found. Use Scan Full PC or Hugging Face Finder above.</td></tr>'}
+function renderModels(){const q=($('mfilter').value||'').toLowerCase();const rows=[...LAST.models].filter(m=>!q||(m.name+' '+m.category+' '+(m.purpose_plain||'')+' '+(m.rating||'')+' '+m.folder+' '+(m.path||'')+' '+m.placement).toLowerCase().includes(q)).sort((a,b)=>(b.score||0)-(a.score||0));$('mbody').innerHTML=rows.map(m=>`<tr><td class="mono">${scoreBar(m.score)}</td><td>${ratingPill(m.rating)}</td><td><b>${esc(m.name)}</b><div class="sub">${esc(m.folder||'')}</div></td><td class="mono sub" style="max-width:260px;word-break:break-all">${esc(m.path||'')}</td><td class="mono">${m.size_gib.toFixed(2)} GB</td><td>${esc(m.purpose_plain||m.category||'General Chat')}</td><td>${esc(m.speed_plain||m.speed_label||'—')}</td><td class="sub" style="max-width:300px">${esc(m.plain_reason||m.verdict||'')}</td><td>${['gpu','hybrid','mmap','cpu'].includes(m.placement)?`<button class="act" onclick="srvStart('${esc((m.path||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"))}')">Launch</button>`:''}</td></tr>`).join('')||'<tr><td colspan="9" class="sub">No local models found. Use Scan Full PC or Hugging Face Finder above.</td></tr>'}
 async function srvStart(path){const ctx=parseInt($('ctxsel').value),kv=$('kvsel').value,turbo_profile=$('turbosel').value,flash_attn=$('facheck').checked,draft_model=($('draftinp').value||'').trim()||null;$('srvbox').innerHTML='<span class="warn">starting '+esc(path.split(/[\\/]/).pop())+'… loading may take a minute</span>';try{const r=await api('/api/server/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:path,ctx:ctx,kv:kv,turbo_profile:turbo_profile,flash_attn:flash_attn,draft_model:draft_model})});if(!r.ok)throw new Error(r.why||r.error||'failed');setTimeout(loadStatus,1500)}catch(e){$('srvbox').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
 async function srvStop(){try{await api('/api/server/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});setTimeout(loadStatus,400)}catch(e){alert(e.message)}}
 async function ramClean(dry){try{$('rammsg').textContent=dry?'previewing…':'freeing up memory…';const r=await api('/api/ram/clean',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dry_run:dry})});const rep=r.report;const plan=rep.plan;
@@ -625,6 +724,14 @@ function pickHfCat(el){document.querySelectorAll('[data-hfcat]').forEach(b=>b.cl
 function pickHfStyle(el){document.querySelectorAll('[data-hfcens]').forEach(b=>b.classList.remove('active'));el.classList.add('active');LAST.hfCens=el.getAttribute('data-hfcens')||'';searchHF()}
 async function searchHF(){const q=$('hfq').value.trim();const cat=LAST.hfCat;const cens=LAST.hfCens;const compat=$('hfcompat').checked?1:0;$('hfmsg').textContent='Searching Hugging Face…';$('hfbody').innerHTML='';try{const u='/api/hf/search?q='+encodeURIComponent(q)+'&category='+encodeURIComponent(cat)+'&censored='+encodeURIComponent(cens)+'&compatible='+compat+'&sort=score&ctx='+$('ctxsel').value+'&kv='+$('kvsel').value;const d=await api(u);const dv=d.device||{};$('hfdev').textContent=dv.gpu?`(${dv.gpu} · ${dv.vram_gb} GB VRAM · ${dv.ram_gb} GB RAM)`:'';$('hfmsg').textContent=d.count+' model(s) found';const rows=[...(d.results||[])].sort((a,b)=>(b.score||0)-(a.score||0));$('hfbody').innerHTML=rows.map(r=>`<tr><td class="mono">${scoreBar(r.score)}</td><td>${ratingPill(r.rating)}</td><td>${styleBadge(r.censored_mode)}</td><td><b>${esc(r.id)}</b><div class="sub">${esc(r.speed_plain||r.est_speed||'')} · ${(r.downloads||0).toLocaleString()} downloads</div></td><td class="mono">~${(r.est_size_gb||0).toFixed(1)} GB</td><td>${esc(r.purpose_plain||r.category||'General Chat')}</td><td class="sub" style="max-width:300px">${esc(r.plain_reason||r.verdict||'')}</td><td><button class="act" onclick="pullHF('${r.id.replace(/'/g,"\\'")}')">Download</button></td></tr>`).join('')||'<tr><td colspan="8" class="sub">No matching models. Try turning off Compatible only or picking Both styles.</td></tr>'}catch(e){$('hfmsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
 async function pullHF(repo){$('hfmsg').innerHTML='<span class="warn">Downloading '+esc(repo)+'… check terminal/logs for progress.</span>';try{const r=await api('/api/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:repo})});if(!r.ok)throw new Error(r.error||'pull failed');$('hfmsg').innerHTML='<span class="ok">Downloaded '+esc(repo)+' → '+esc(r.dest)+'</span>';loadModels()}catch(e){$('hfmsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
-function loadAll(){loadStatus();loadModels();loadRamLog()}
+let CONN_TARGET='hermes';
+async function loadUpdate(){try{const u=await api('/api/update/check');const b=$('updateBadge');if(b&&u&&u.update_available){b.textContent='Update v'+u.latest_version;b.style.display=''}else if(b){b.style.display='none'}}catch(e){}}
+async function applyUpdate(){const b=$('updateBadge');if(b){b.disabled=true;b.textContent='Updating…'}try{const r=await api('/api/update/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});if(!r.ok)throw new Error(r.error||'update failed');if(b){b.textContent='Updated! Restart RAPTOR';b.disabled=false}}catch(e){alert('Update failed: '+e.message);if(b){b.disabled=false;loadUpdate()}}}
+async function loadConnect(target,el){CONN_TARGET=target;if(el){document.querySelectorAll('[data-conn]').forEach(b=>b.classList.remove('active'));el.classList.add('active')}$('connMsg').textContent='';try{const d=await api('/api/connect?target='+encodeURIComponent(target));$('connPath').textContent=(d.config_path||target)+' ('+(d.format||'config')+')';$('connPreview').textContent=d.content||JSON.stringify(d.env||d,null,2)}catch(e){$('connPreview').textContent='Connect error: '+e.message}}
+function copyConnect(){const txt=$('connPreview').textContent||'';if(navigator.clipboard)navigator.clipboard.writeText(txt).then(()=>{$('connMsg').textContent='Copied!'})}
+async function applyConnect(){$('connMsg').textContent='Applying…';try{const r=await api('/api/connect/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:CONN_TARGET})});if(!r.ok)throw new Error(r.error||'apply failed');$('connMsg').innerHTML='<span class="ok">Applied → '+esc(r.config_path||'')+'</span>'}catch(e){$('connMsg').innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+async function discoverImports(){const box=$('importBox');box.style.display='';box.innerHTML='<span class="sub">Scanning Ollama, LM Studio, and Hugging Face caches…</span>';try{const d=await api('/api/import/discover');const ms=d.models||[];if(!ms.length){box.innerHTML='<span class="sub">No external GGUF models found in Ollama / LM Studio / HF caches.</span>';return}box.innerHTML=ms.slice(0,12).map(m=>`<div class="finding"><span style="flex:1"><b>${esc(m.name||m.model||'?')}</b> <span class="sub">(${esc(m.source||'?')})</span><div class="sub mono">${esc(m.path||'')}</div></span><button class="act" onclick="importModel('${esc((m.path||m.name||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"))}','${esc(m.source||'auto')}')">Import</button></div>`).join('')}catch(e){box.innerHTML='<span class="fail">'+esc(e.message)+'</span>'}}
+async function importModel(srcPath,source){try{const r=await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source_or_path:srcPath,source:source,mode:'link'})});if(!r.ok)throw new Error(r.error||'import failed');$('importBox').innerHTML='<span class="ok">Imported → '+esc(r.dest||r.path||srcPath)+'</span>';loadModels()}catch(e){alert('Import failed: '+e.message)}}
+function loadAll(){loadStatus();loadModels();loadRamLog();loadUpdate();loadConnect(CONN_TARGET)}
 loadAll();setInterval(loadStatus,4000);
 </script></body></html>"""

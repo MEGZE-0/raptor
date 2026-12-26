@@ -7,7 +7,7 @@
 %global _binary_payload w9.gzdio
 
 %if ! %{defined raptor_version}
-%global raptor_version 2.5.0
+%global raptor_version 2.6.0
 %endif
 %if ! %{defined raptor_binary}
 %global raptor_binary %{_sourcedir}/raptor

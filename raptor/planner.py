@@ -238,12 +238,13 @@ def _choose_ctx(m: ModelInfo, p: Profile, prefer: int, kv: str, buf_mb: float,
 def _kv_flags(kv: str) -> list[str]:
     if kv == "q8_q4":
         return ["-ctk q8_0", "-ctv q4_0"]
-    return [f"-ctk {kv}", f"-ctv {kv}"]
+    mapped = "q8_0" if kv == "lowloss" else kv
+    return [f"-ctk {mapped}", f"-ctv {mapped}"]
 
 
 def tune_runtime_flags(m: ModelInfo, p: Profile, placement: str, usable_mb: float,
                        ram_part_gib: float = 0.0) -> list[str]:
-    """Return tuned CPU thread, batch-size, and memory-mapping flags for the hardware tier."""
+    """Return tuned CPU thread, batch-size, priority, and memory-mapping flags for the hardware tier."""
     flags: list[str] = []
     cores = p.cpu_cores if (p.cpu_cores and p.cpu_cores > 0) else max(1, (p.cpu_threads or 1) // 2 or 1)
     threads = max(cores, p.cpu_threads or cores)
@@ -255,9 +256,10 @@ def tune_runtime_flags(m: ModelInfo, p: Profile, placement: str, usable_mb: floa
         flags.extend(["-b 1024", "-ub 256"])
     else:
         flags.extend(["-b 2048", "-ub 512"])
-    if placement == "hybrid" and ram_part_gib > 0:
-        budget_mb = ram_budget_mb(p)
-        if budget_mb > 0 and ram_part_gib * 1024.0 <= budget_mb * 0.85:
+    if placement in ("hybrid", "cpu"):
+        flags.append("--prio 2")
+    if placement == "hybrid" and ram_part_gib > 0 and p.ram_available_mb > 0:
+        if ram_part_gib * 1024.0 <= p.ram_available_mb * 0.75:
             flags.append("--no-mmap")
     return flags
 
@@ -457,10 +459,17 @@ def plan_for_model(m: ModelInfo, p: Profile, ctx: int | None = None, kv: str = "
     flags.extend(tune_runtime_flags(m, p, placement, usable, ram_part_gib=ram_part / 1024.0))
 
     draft_model = None
-    if placement == "gpu" and models:
-        drafter = find_drafter(m, models, p, max(0.0, usable - need_mb))
-        if drafter:
-            draft_model = drafter.path
+    if models:
+        headroom = 0.0
+        if placement == "gpu":
+            headroom = max(0.0, usable - need_mb)
+        elif placement == "hybrid" and is_moe(m) and gpu_layers == layers:
+            attn_mb = size_mb * min(0.25, max(0.08, active_fraction(m)))
+            headroom = max(0.0, usable - (attn_mb + kvm + buf_mb))
+        if headroom > 0:
+            drafter = find_drafter(m, models, p, headroom)
+            if drafter:
+                draft_model = drafter.path
 
     sp = _plan_estimate_speed(m, p, gpu_part, ram_part, disk_part, size_mb, disk_bw=disk_bw_gbs)
     speed_label = sp[2] if sp else "—"

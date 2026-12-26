@@ -4,6 +4,26 @@ All notable changes to the RAPTOR (`raptor`) layer are listed here (the project 
 named KineT-rex Super up to 2.3.0). Upstream KineT-rex changes come from
 [Blaze-Workshop/KineT-rex](https://github.com/Blaze-Workshop/KineT-rex).
 
+## 2.6.0 — 2026-12-26
+
+Zero-Lag Engine, Mistake-Driven Self-Learning, Tool Runner, Universal Harness Connector & 1-Click Auto-Updater.
+
+### Added
+
+- **Mistake-Driven Self-Learning & Auto-Fine-Tuning** (`raptor/learn.py`, `raptor/finetune.py`, `raptor/run.py`):
+  - `run_with_verify()` captures `initial_output` and `initial_error` on JSON/code repair or failure.
+  - `learn.record_mistake()`, `learn.list_mistakes()`, and `raptor learn reflect` (`reflect_mistakes()`) mine low-scoring/failed/repaired runs into `anti-bug` playbook rules.
+  - `finetune.export_dataset()` prioritizes verified-repair `(chosen, rejected)` pairs in `sft_train.jsonl` and `dpo_train.jsonl`; `raptor train auto` (`auto_train()`) runs reflect → export → base-model inference → train → eval gate → GGUF conversion → adapter activation.
+- **Built-In Tool Runner & MCP Bridge** (`raptor/tools.py`, `raptor/run.py`, `raptor/cli.py`):
+  - Stdlib tool registry (`read_file`, `list_dir`, `search_files`, `system_info`, `web_fetch`, `run_python`, `run_shell`) with profiles (`safe|web|dev|all`), MCP stdio JSON-RPC 2.0 client (`raptor tools mcp-add`), and small-model-resilient tool-call extraction + JSON repair/retry (`raptor run --tools`).
+- **One-Connect Harness Exporter & One-Import Model Importer** (`raptor/connect.py`, `raptor/importer.py`, `raptor/dashboard.py`):
+  - `raptor connect <target>` (Hermes Agent, Claude Code, Codex/Colix, Cline, Roo Code, Continue, OpenCode, OpenAI) with `--apply` and `--project` + `.raptor.bak` backup.
+  - `raptor import <source>` discovers and imports models from Ollama manifests/blobs, LM Studio, HuggingFace cache, or local paths (`link|copy|register`).
+- **Auto-Update Notifier & 1-Click Self-Updater** (`raptor/updater.py`, `raptor/cli.py`, `raptor/dashboard.py`):
+  - Non-blocking 6h-cached GitHub Releases check, `raptor home`/`raptor shell` update banner, `raptor update [--check] [--yes]`, and Web Dashboard `#updateBadge` + `/api/update/check` + `/api/update/apply` with atomic binary replacement on Linux & Windows.
+- **Zero-Lag Small-GPU Fixes** (`raptor/planner.py`, `raptor/server.py`, `raptor/engines.py`):
+  - `--cache-reuse 256`, `--no-warmup`, `--prio 2` on hybrid/CPU, `fit_params()` (`llama-fit-params`), `ram_available_mb`-gated `--no-mmap`, hybrid MoE drafter pairing, multi-`-ot` forwarding, `flash_attn`/`batch_size` config wiring, and drafter-first OOM recovery.
+
 ## 2.5.0 — 2026-12-26
 
 Small-GPU Turbo Engine & Intelligence-Preserving Tools release.

@@ -102,13 +102,14 @@ def _ranked_local_models(
 
 
 def _plan(m, p, cfg: Config | None = None, ctx: int | None = None, kv: str | None = None,
-          parallel: int | None = None):
+          parallel: int | None = None, models: list[Any] | None = None):
     """Plan a model using measured benchmarks/disk probe when available."""
     from .planner import plan_model
     cfg = cfg or Config()
     if parallel is None:
         parallel = int(cfg.get("parallel") or 1)
-    return plan_model(m, p, ctx or cfg.get("ctx"), kv or cfg.get("kv"), parallel=parallel)
+    return plan_model(m, p, ctx or cfg.get("ctx"), kv or cfg.get("kv"), parallel=parallel,
+                      models=(models if models is not None else _models()))
 
 
 def _speed_note(plan: dict[str, Any]) -> str:
@@ -371,7 +372,12 @@ def cmd_shell(args, cfg: Config) -> int:
                     go = "n"
                 if go in ("", "y", "yes", "2"):
                     _shell_guided_search_and_pull(cfg)
-    _out(paint("RAPTOR cockpit · enter a number (1-8, 0=exit) or type a command (models, search, turbo, chat, scan, home, help)", "dim"))
+    from . import updater
+    upd = updater.get_cached_update(refresh_if_stale=True)
+    upd_avail = bool(upd and upd.get("update_available"))
+    if upd_avail:
+        _out(paint(f"Update available: v{upd.get('latest_version')} (current v{__version__}) · enter [9] to update", "green", "bold"))
+    _out(paint("RAPTOR cockpit · enter a number (1-9, 0=exit) or type a command (models, search, turbo, chat, scan, home, help)", "dim"))
     while True:
         if tui.is_tty() and tui.supports_color():
             prompt = tui.gradient_text("raptor") + paint("> ", "dim")
@@ -390,7 +396,7 @@ def cmd_shell(args, cfg: Config) -> int:
             continue
         if line == "0":
             return 0
-        if line in ("1", "2", "3", "4", "5", "6", "7", "8"):
+        if line in ("1", "2", "3", "4", "5", "6", "7", "8", "9"):
             try:
                 if line == "1":
                     _shell_guided_chat(cfg)
@@ -408,6 +414,8 @@ def cmd_shell(args, cfg: Config) -> int:
                     main(["scan"])
                 elif line == "8":
                     main(["turbo", "--apply"])
+                elif line == "9":
+                    main(["update"])
             except SystemExit:
                 pass
             except KeyboardInterrupt:
@@ -623,8 +631,12 @@ def cmd_home(args, cfg: Config) -> int:
         if st.get("running")
         else paint("Ready (starts automatically)", "dim")
     )
+    from . import updater
+    upd = updater.get_cached_update(refresh_if_stale=True)
+    upd_avail = bool(upd and upd.get("update_available"))
     header_lines = [
-        tui.gradient_text("RAPTOR") + paint(f"  v{__version__}", "dim"),
+        tui.gradient_text("RAPTOR") + paint(f"  v{__version__}", "dim")
+        + (paint(f"  · Update v{upd.get('latest_version')} available!", "green", "bold") if upd_avail else ""),
         paint("Your Local AI Cockpit — Higher Score = Better for Your PC", "bold"),
         "",
         f"{paint('Installed Models', 'steel')} {len(models)} ({sum(m.size_gib for m in models):.1f} GB) · {paint('AI Server', 'steel')} {srv_str}",
@@ -706,7 +718,7 @@ def cmd_home(args, cfg: Config) -> int:
         panels.append(tui.box("No Local Models Found", empty_lines))
 
     menu_lines = []
-    for num, label, desc in [
+    menu_items = [
         ("[1]", "Chat with AI", "Chat with your best model"),
         ("[2]", "Find & Download New Models", "Search Hugging Face by score"),
         ("[3]", "Browse My Models (Best -> Worst)", "All local models with scores"),
@@ -715,8 +727,11 @@ def cmd_home(args, cfg: Config) -> int:
         ("[6]", "Free Up Memory (RAM)", "Check & free system memory"),
         ("[7]", "Scan Full PC / Drives for Models", "Find all models across your drives"),
         ("[8]", "Turbo Optimize", "Auto-tune GPU/RAM/KV/batch & save config"),
-        ("[0]", "Exit", "Close RAPTOR"),
-    ]:
+    ]
+    if upd_avail:
+        menu_items.append(("[9]", "Update RAPTOR", f"Install v{upd.get('latest_version')} (current v{__version__})"))
+    menu_items.append(("[0]", "Exit", "Close RAPTOR"))
+    for num, label, desc in menu_items:
         menu_lines.append(f"{paint(num, 'amber', 'bold')} {paint(f'{label:<34}', 'bold')} {paint(desc, 'dim')}")
     panels.append(tui.box("What would you like to do?", menu_lines))
     tui.animate_panels(panels, animate=animate_flag)
@@ -1791,8 +1806,47 @@ def cmd_run(args, cfg: Config) -> int:
         mode, getattr(args, "system", None), getattr(args, "temperature", None)
     )
     chat_fn = lambda pl: runner.post_chat(url, pl, api_key=api_key, timeout=float(args.timeout))
+    tools_profile = getattr(args, "tools", None)
     try:
-        if learn_on:
+        if tools_profile is not None:
+            from . import learn as lrn
+            sys_text = base_system
+            selected = []
+            if learn_on:
+                pb = lrn.load_playbook()
+                if bool(lcfg.get("inject", True)) and pb.get("skills"):
+                    sys_text, selected = lrn.system_for(
+                        base_system, pb, int(lcfg.get("max_skills") or 24),
+                        int(lcfg.get("max_prompt_chars") or 1400), prompt=prompt,
+                    )
+            payload = runner.build_payload(
+                prompt, system=sys_text, max_tokens=max_tokens,
+                temperature=temperature, think=think, images=images, model=model_name,
+            )
+            res = runner.run_tool_loop(
+                url, payload, api_key=api_key, timeout=float(args.timeout),
+                tools_profile=str(tools_profile),
+                allow_exec=bool(getattr(args, "allow_exec", False)),
+                allow_net=bool(getattr(args, "allow_net", False)),
+                max_steps=int(getattr(args, "max_steps", 8) or 8),
+                cfg=cfg,
+            )
+            if learn_on:
+                final_text = res.get("content") or res.get("reasoning") or ""
+                final_q = lrn.score_answer(final_text, prompt, res.get("finish_reason"))
+                import inspect
+                ft_kw: dict[str, Any] = {
+                    "model": model_name, "model_id": (m.id if m is not None else ""),
+                    "quality": final_q, "finish_reason": res.get("finish_reason"),
+                    "usage": res.get("usage"), "timings": res.get("timings"),
+                    "injected": [s["id"] for s in selected],
+                    "window": int(lcfg.get("rate_window") or 20),
+                    "max_skills": int(lcfg.get("max_skills") or 24),
+                }
+                if "verify" in inspect.signature(lrn.finish_task).parameters:
+                    ft_kw["verify"] = res.get("verify")
+                learn_info = lrn.finish_task(prompt, final_text, **ft_kw)
+        elif learn_on:
             from . import learn as lrn
             pb = lrn.load_playbook()
             window = int(lcfg.get("rate_window") or 20)
@@ -1882,12 +1936,17 @@ def cmd_run(args, cfg: Config) -> int:
                 if draft_text:
                     draft_obj = {"text": draft_text[:8000], "quality": draft_q,
                                  "finish_reason": draft_res.get("finish_reason") if draft_res else None}
-            learn_info = lrn.finish_task(
-                prompt, final_text, model=model_name, model_id=(m.id if m is not None else ""),
-                quality=final_q, finish_reason=res.get("finish_reason"), usage=res.get("usage"),
-                timings=res.get("timings"), draft=draft_obj, enhance=enhance_obj,
-                injected=[s["id"] for s in selected], lesson=lesson, lesson_source=lesson_source,
-                reflect_error=reflect_error, window=window, max_skills=max_skills)
+            import inspect
+            ft_kw: dict[str, Any] = {
+                "model": model_name, "model_id": (m.id if m is not None else ""),
+                "quality": final_q, "finish_reason": res.get("finish_reason"), "usage": res.get("usage"),
+                "timings": res.get("timings"), "draft": draft_obj, "enhance": enhance_obj,
+                "injected": [s["id"] for s in selected], "lesson": lesson, "lesson_source": lesson_source,
+                "reflect_error": reflect_error, "window": window, "max_skills": max_skills,
+            }
+            if "verify" in inspect.signature(lrn.finish_task).parameters:
+                ft_kw["verify"] = res.get("verify")
+            learn_info = lrn.finish_task(prompt, final_text, **ft_kw)
         else:
             res = runner.run_with_verify(
                 chat_fn, prompt, system=base_system, max_tokens=max_tokens,
@@ -1985,13 +2044,12 @@ def cmd_turbo(args, cfg: Config) -> int:
         try:
             from . import ramtool
             ram_cfg = cfg.get("ram") or {}
-            ram_report = ramtool.clean(reserve_mib=int(ram_cfg.get("reserve_mib") or 2560),
-                                       allow=list(ram_cfg.get("allow") or []))
+            ram_report = ramtool.clean("safe", dry_run=False, allow=list(ram_cfg.get("allow") or []))
         except Exception:  # noqa: BLE001
             ram_report = None
     p = _profile(cfg)
     prof_name = getattr(args, "profile", None) or cfg.get("turbo_profile") or "auto"
-    settings = _compute_turbo(p, prof_name, cfg)
+    settings = _compute_turbo(p, prof_name, cfg, local_models=_models())
     applied = False
     if getattr(args, "apply", False):
         cfg.data["turbo_profile"] = settings["profile"]
@@ -2568,6 +2626,46 @@ def cmd_learn(args, cfg: Config) -> int:
         else:
             _out(lrn.train_text(out))
         return 0
+    if action == "mistakes":
+        tasks = lrn.load_tasks()
+        bad = []
+        for t in tasks:
+            q = t.get("quality") or {}
+            sc = float(q.get("score") or 0)
+            ver = t.get("verify") or {}
+            if sc < 60.0 or ver.get("passed") is False or t.get("reflect_error"):
+                bad.append({
+                    "id": t.get("id"),
+                    "model": t.get("model"),
+                    "score": sc,
+                    "prompt": str(t.get("prompt") or "")[:120],
+                    "issues": q.get("issues") or [],
+                    "verify": ver if ver else None,
+                })
+        if args.json:
+            _jprint({"ok": True, "count": len(bad), "mistakes": bad})
+        elif not bad:
+            _out(paint("No low-scoring or failed tasks recorded.", "green"))
+        else:
+            tbl = [[b["id"], f"{b['score']:.0f}", b["model"] or "?", b["prompt"][:60]] for b in bad[-20:]]
+            _out(table(tbl, ["Task ID", "Score", "Model", "Prompt"]))
+        return 0
+    if action == "reflect":
+        pb = lrn.ensure_initial()
+        tasks = lrn.load_tasks()
+        lc = _learn_cfg(cfg)
+        if hasattr(lrn, "reflect"):
+            out = lrn.reflect(pb, tasks=tasks, dry_run=bool(args.dry_run))
+        else:
+            out = lrn.train(pb, tasks=tasks, dry_run=bool(args.dry_run),
+                            window=int(lc.get("rate_window") or 20),
+                            max_skills=int(lc.get("max_skills") or 24))
+            out = {"ok": True, "tasks_reviewed": len(tasks), **out}
+        if args.json:
+            _jprint(out)
+        else:
+            _out(lrn.train_text(out) if "merged" in out else str(out))
+        return 0
     _out(paint(f"unknown learn action: {action}", "red"))
     return 2
 
@@ -2677,8 +2775,223 @@ def cmd_train(args, cfg: Config) -> int:
         else:
             _out(ft.eval_text(res))
         return 0 if res.get("ok") else 1
+    if action == "auto":
+        dry = bool(getattr(args, "dry_run", False))
+        mdl = getattr(args, "model", None)
+        if hasattr(ft, "auto_train"):
+            res = ft.auto_train(cfg, model=mdl, dry_run=dry)
+        else:
+            exp = ft.export_dataset(
+                min_score=float(DEFAULTS["train"]["min_score"]),
+                val_fraction=float(DEFAULTS["train"]["val_fraction"]),
+            )
+            if not exp.get("ok") and not dry:
+                res = exp
+            else:
+                res = ft.run_train(cfg, model=mdl, data=exp.get("out") if exp.get("ok") else None, dry_run=dry)
+        if j:
+            _jprint(res)
+        else:
+            _out(ft.run_text(res) if "cmd" in res or "adapter_id" in res else str(res))
+        return 0 if res.get("ok") else 1
     _out(paint(f"unknown train action: {action}", "red"))
     return 2
+
+
+def cmd_update(args, cfg: Config) -> int:
+    """Check for or apply RAPTOR self-updates from GitHub Releases."""
+    from . import updater
+    as_json = bool(getattr(args, "json", False))
+    if getattr(args, "check", False):
+        res = updater.check_for_update(force=True)
+        if as_json:
+            _jprint(res)
+            return 0 if res.get("ok") else 1
+        if not res.get("ok"):
+            _out(paint(f"update check failed: {res.get('error')}", "red"))
+            return 1
+        if res.get("update_available"):
+            _out(paint(f"Update available: v{res['latest_version']} (current v{res['current_version']})", "green", "bold"))
+            if res.get("url"):
+                _out(paint(f"Release: {res['url']}", "dim"))
+            _out("Run `raptor update --yes` to install.")
+        else:
+            _out(paint(f"RAPTOR v{res['current_version']} is up to date.", "green"))
+        return 0
+
+    yes = bool(getattr(args, "yes", False))
+    res = updater.apply_update(yes=yes)
+    if res.get("needs_confirm") and not as_json and sys.stdin and sys.stdin.isatty():
+        try:
+            ans = input(f"Update RAPTOR v{res.get('current_version')} -> v{res.get('latest_version')}? [y/N]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            _out()
+            return 1
+        if ans in ("y", "yes"):
+            res = updater.apply_update(yes=True)
+    if as_json:
+        _jprint(res)
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        _out(paint(f"update failed: {res.get('error')}", "red"))
+        return 1
+    if res.get("updated"):
+        _out(paint(f"Updated RAPTOR to v{res.get('latest_version')} ({res.get('install_mode')}).", "green", "bold"))
+    else:
+        _out(paint(f"RAPTOR v{res.get('current_version')} is already up to date.", "green"))
+    return 0
+
+
+def cmd_tools(args, cfg: Config) -> int:
+    """Inspect, test, or manage built-in and MCP tools."""
+    from . import tools
+    action = (getattr(args, "action", None) or "list").lower()
+    as_json = bool(getattr(args, "json", False))
+    prof = getattr(args, "profile", None) or ("safe" if action == "schema" else "all")
+    if action == "list":
+        specs = tools.list_tools(prof, cfg=cfg)
+        items = [
+            t if isinstance(t, dict) else {
+                "name": t.name,
+                "risk": t.risk,
+                "description": t.description,
+                "parameters_schema": t.parameters_schema,
+            }
+            for t in specs
+        ]
+        if as_json:
+            _jprint({"ok": True, "profile": prof, "tools": items})
+        else:
+            tbl = [[t.get("name", ""), t.get("risk", ""), str(t.get("description", ""))[:68]] for t in items]
+            _out(table(tbl, ["Tool", "Risk", "Description"]))
+        return 0
+    if action == "schema":
+        sch = tools.tools_schema(prof, cfg=cfg)
+        _jprint({"ok": True, "profile": prof, "schema": sch} if as_json else sch)
+        return 0
+    if action == "run":
+        name = str(getattr(args, "arg", None) or "").strip()
+        if not name:
+            _out(paint("usage: raptor tools run <tool_name> ['{\"key\": \"val\"}']", "yellow"))
+            return 2
+        raw_args = " ".join(str(x) for x in (getattr(args, "rest", None) or [])).strip()
+        t_args: dict[str, Any] = {}
+        if raw_args:
+            try:
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    t_args = parsed
+            except json.JSONDecodeError as e:
+                _out(paint(f"invalid JSON args: {e}", "red"))
+                return 2
+        ctx = tools.ToolContext(
+            allow_exec=bool(getattr(args, "allow_exec", False)),
+            allow_net=bool(getattr(args, "allow_net", False)),
+        )
+        res = tools.run_tool(name, t_args, ctx=ctx, cfg=cfg)
+        if as_json:
+            _jprint(res)
+        else:
+            _out(json.dumps(res, indent=2) if isinstance(res, dict) else str(res))
+        return 0 if (not isinstance(res, dict) or res.get("ok", True)) else 1
+    if action == "mcp-add":
+        name = str(getattr(args, "arg", None) or "").strip()
+        cmd_list = [str(x) for x in (getattr(args, "rest", None) or []) if str(x).strip()]
+        if not name or not cmd_list:
+            _out(paint("usage: raptor tools mcp-add <name> <command...>", "yellow"))
+            return 2
+        res = tools.add_mcp_server(name, cmd_list, cfg)
+        if as_json:
+            _jprint(res)
+        else:
+            _out(paint(f"Added MCP server {name}: {' '.join(cmd_list)}", "green"))
+        return 0 if (not isinstance(res, dict) or res.get("ok", True)) else 1
+    if action == "mcp-remove":
+        name = str(getattr(args, "arg", None) or "").strip()
+        if not name:
+            _out(paint("usage: raptor tools mcp-remove <name>", "yellow"))
+            return 2
+        res = tools.remove_mcp_server(name, cfg)
+        if as_json:
+            _jprint(res)
+        else:
+            _out(paint(f"Removed MCP server {name}", "green"))
+        return 0 if (not isinstance(res, dict) or res.get("ok", True)) else 1
+    _out(paint(f"unknown tools action: {action}", "red"))
+    return 2
+
+
+def cmd_connect(args, cfg: Config) -> int:
+    """Export or apply RAPTOR local server config for external AI coding harnesses."""
+    from . import connect
+    target = str(getattr(args, "target", None) or "list").strip()
+    as_json = bool(getattr(args, "json", False))
+    if target.lower() == "list":
+        items = connect.list_targets()
+        if as_json:
+            _jprint({"ok": True, "targets": items})
+        else:
+            tbl = [[t.get("name", ""), t.get("label", ""), t.get("format", ""), t.get("description", "")] for t in items]
+            _out(table(tbl, ["Target", "Label", "Format", "Description"]))
+        return 0
+    kw = {
+        "model": getattr(args, "model", None),
+        "port": getattr(args, "port", None),
+        "project": bool(getattr(args, "project", False)),
+    }
+    if getattr(args, "apply", False):
+        res = connect.apply_connection(target, cfg, **kw)
+    else:
+        res = connect.build_connection(target, cfg, **kw)
+    if as_json:
+        _jprint(res)
+        return 0 if res.get("ok", True) else 1
+    if not res.get("ok", True):
+        _out(paint(f"connect failed: {res.get('error')}", "red"))
+        return 1
+    _out(paint(f"Target: {res.get('target')} ({res.get('format')})", "bold"))
+    if res.get("config_path"):
+        _out(paint(f"Path  : {res['config_path']}", "dim"))
+    if res.get("content"):
+        _out()
+        _out(res["content"])
+    if res.get("instructions"):
+        _out()
+        _out(paint(res["instructions"], "dim"))
+    return 0
+
+
+def cmd_import(args, cfg: Config) -> int:
+    """Discover or import models from Ollama, LM Studio, Hugging Face cache, or local GGUF path."""
+    from . import importer
+    as_json = bool(getattr(args, "json", False))
+    src_path = str(getattr(args, "source_or_path", None) or "").strip()
+    from_src = getattr(args, "from_source", "auto") or "auto"
+    if not src_path or src_path.lower() in ("discover", "list"):
+        items = importer.discover_external_models(source=from_src)
+        if as_json:
+            _jprint({"ok": True, "source": from_src, "count": len(items), "models": items})
+        elif not items:
+            _out(paint("No external models discovered in Ollama, LM Studio, or Hugging Face caches.", "yellow"))
+        else:
+            tbl = [[m.get("source", ""), m.get("name", ""), f"{float(m.get('size_gib') or 0):.2f} GB", m.get("path", "")] for m in items]
+            _out(table(tbl, ["Source", "Name", "Size", "Path"]))
+        return 0
+    res = importer.import_model(
+        src_path, cfg,
+        source=from_src,
+        mode=(getattr(args, "mode", "link") or "link"),
+        name=getattr(args, "name", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+    )
+    if as_json:
+        _jprint(res)
+        return 0 if res.get("ok") else 1
+    if not res.get("ok"):
+        _out(paint(f"import failed: {res.get('error')}", "red"))
+        return 1
+    _out(paint(f"Imported {res.get('name') or src_path} -> {res.get('dest') or res.get('path')}", "green"))
+    return 0
 
 
 # ---------------------------------------------------------------- parser
@@ -2881,6 +3194,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-reflect", action="store_true", help="record the task but do not ask the model for a lesson")
     p.add_argument("--no-lora", action="store_true", help="do not attach the active fine-tuned LoRA adapter")
     p.add_argument("--explain", action="store_true", help="print extra learning detail on stderr")
+    p.add_argument("--tools", nargs="?", const="safe", default=None, metavar="PROFILE",
+                   help="enable tool-calling loop (safe, web, dev, all, or comma list)")
+    p.add_argument("--max-steps", dest="max_steps", type=int, default=8,
+                   help="maximum tool-calling iterations (default 8)")
+    p.add_argument("--allow-exec", dest="allow_exec", action="store_true",
+                   help="allow code/shell execution tools during tool loop")
+    p.add_argument("--allow-net", dest="allow_net", action="store_true",
+                   help="allow network fetch tools during tool loop")
 
     p = add("turbo", "probe hardware and compute optimal turbo inference settings", cmd_turbo)
     p.add_argument("profile", nargs="?", default=None, choices=["auto", "speed", "smart", "max-ctx"],
@@ -2892,7 +3213,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("learn", "self-learning harness: quality, lessons, versioned playbook, undo/revert, dataset export", cmd_learn)
     p.add_argument("action", nargs="?", default="status",
                    choices=["status", "explain", "history", "log", "show", "diff", "skills", "teach", "forget",
-                            "undo", "revert", "reset", "train", "export", "enable", "disable"])
+                            "undo", "revert", "reset", "train", "export", "enable", "disable", "reflect", "mistakes"])
     p.add_argument("arg", nargs="?", help="version / skill / first words of a lesson (action dependent)")
     p.add_argument("rest", nargs="*", help="extra words for `teach` / `forget` / `diff TO`")
     p.add_argument("--json", action="store_true")
@@ -2913,7 +3234,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("train", "fine-tune a LoRA adapter (PEFT QLoRA) from the journal, with an eval gate", cmd_train)
     p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "list", "ls", "run", "use", "off", "remove", "rm", "eval", "setup", "explain"])
+                   choices=["status", "list", "ls", "run", "use", "off", "remove", "rm", "eval", "setup", "explain", "auto"])
     p.add_argument("arg", nargs="?", help="adapter id for use/off/remove/eval")
     p.add_argument("--json", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="run/setup: print the plan and commands, execute nothing")
@@ -2987,11 +3308,50 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="non-interactive: save discovered config and update PATH")
     p.add_argument("--json", action="store_true", help="output JSON summary")
 
+    p = add("update", "check for or install RAPTOR updates", cmd_update, ("upgrade",))
+    p.add_argument("--check", action="store_true", help="only check for updates without installing")
+    p.add_argument("--yes", action="store_true", help="apply update without interactive confirmation")
+    p.add_argument("--json", action="store_true")
+
+    p = add("tools", "list, inspect, or run built-in & MCP tools", cmd_tools)
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "schema", "run", "mcp-add", "mcp-remove"])
+    p.add_argument("arg", nargs="?", help="tool name or MCP server name")
+    p.add_argument("rest", nargs="*", help="JSON args for `run` or command for `mcp-add`")
+    p.add_argument("--profile", default=None, help="tool profile (safe, web, dev, all)")
+    p.add_argument("--allow-exec", dest="allow_exec", action="store_true")
+    p.add_argument("--allow-net", dest="allow_net", action="store_true")
+    p.add_argument("--json", action="store_true")
+
+    p = add("connect", "connect external AI harnesses (Hermes, Claude Code, Codex, Cline, OpenCode)", cmd_connect)
+    p.add_argument("target", nargs="?", default="list", help="target harness or 'list'")
+    p.add_argument("--model", default=None, help="override model name")
+    p.add_argument("--port", type=int, default=None, help="override server port")
+    p.add_argument("--apply", action="store_true", help="write config file (with .raptor.bak backup)")
+    p.add_argument("--project", action="store_true", help="write project-local config where supported")
+    p.add_argument("--json", action="store_true")
+
+    p = add("import", "discover or import models from Ollama, LM Studio, HF cache, or local path", cmd_import)
+    p.add_argument("source_or_path", nargs="?", default="discover", help="model name, path, or 'discover'")
+    p.add_argument("--from", dest="from_source", choices=["auto", "ollama", "lmstudio", "hf", "path"],
+                   default="auto", help="external source type")
+    p.add_argument("--mode", choices=["link", "copy", "register"], default="link",
+                   help="import mode (default link)")
+    p.add_argument("--name", default=None, help="alias name for imported model")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true")
+    p.add_argument("--yes", action="store_true")
+    p.add_argument("--json", action="store_true")
+
     p = add("version", "print version", lambda a, c: (_out(f"raptor {ver} (raptor)"), 0)[1])
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        from . import updater
+        updater.cleanup_old_binary()
+    except Exception:  # noqa: BLE001
+        pass
     argv = list(sys.argv[1:] if argv is None else argv)
     no_args = not argv
     ap = build_parser()
@@ -3000,6 +3360,7 @@ def main(argv: list[str] | None = None) -> int:
              "dashboard", "web", "dash", "engines", "bench", "qualify", "pull", "search", "run", "turbo", "learn", "train", "verify",
              "dedupe",
              "gc", "space", "report", "config", "cfg", "atlas", "shell", "interactive", "cockpit", "setup", "version",
+             "update", "upgrade", "tools", "connect", "import",
              "-h", "--help", "--version"}
     if argv and argv[0] not in known and not argv[0].startswith("-"):
         argv = ["chat"] + argv

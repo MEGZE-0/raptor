@@ -215,3 +215,130 @@ def test_engines_backend_ranking_and_version(tmp_path, monkeypatch):
     assert best2 is not None
     assert best2.name == "llama-vulkan-new"
     assert best2.backend == "vulkan"
+
+
+def test_no_mmap_ram_available_gating_prio_and_hybrid_moe_drafter():
+    m = _model(size_gib=16.0, layers=40, experts=64, experts_active=4, family="QW", arch="qwen2")
+    # Tight available RAM (4 GB available even though 32 GB total) -> NO --no-mmap
+    p_tight = _profile(ram_total_mb=32768, ram_available_mb=4096)
+    f_tight = planner.tune_runtime_flags(m, p_tight, "hybrid", usable_mb=11000.0, ram_part_gib=4.0)
+    assert "--no-mmap" not in f_tight
+    assert "--prio 2" in f_tight
+
+    # Plenty of available RAM (16 GB available) -> --no-mmap emitted
+    p_ok = _profile(ram_total_mb=32768, ram_available_mb=16384)
+    f_ok = planner.tune_runtime_flags(m, p_ok, "hybrid", usable_mb=11000.0, ram_part_gib=4.0)
+    assert "--no-mmap" in f_ok
+
+    # lowloss maps to q8_0 in _kv_flags
+    assert planner._kv_flags("lowloss") == ["-ctk q8_0", "-ctv q8_0"]
+
+    # Hybrid MoE pairs with same-family drafter when attention+KV+drafter fit in VRAM
+    drafter = _model(path="/models/qwen-0.5b.gguf", size_gib=0.4, family="QW", arch="qwen2", params=500_000_000)
+    plan = planner.plan_for_model(m, p_ok, ctx=8192, kv="q8", models=[m, drafter])
+    assert plan["placement"] == "hybrid"
+    assert plan["draft_model"] == drafter.path
+
+
+def test_server_flash_attn_false_multi_ot_cache_reuse_and_batch_cfg(tmp_path):
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    (eng_dir / ("llama-server.exe" if os.name == "nt" else "llama-server")).write_bytes(b"")
+    plan = {
+        "path": str(tmp_path / "m.gguf"),
+        "placement": "hybrid",
+        "gpu_layers": 32,
+        "total_layers": 32,
+        "ctx_pick": 4096,
+        "kv": "q8",
+        "category": "llm",
+        "flags": ["-ot blk.0..15.ffn_.*_exps.=CPU", "-ot blk.16..31.ffn_.*_exps.=CPU"],
+    }
+    cfg = Config({"flash_attn": False, "batch_size": 1024, "ubatch_size": 256})
+    cmd = server.build_command(eng_dir, plan, cfg)
+    assert "-fa" not in cmd
+    assert cmd[cmd.index("-b") + 1] == "1024"
+    assert cmd[cmd.index("-ub") + 1] == "256"
+    assert cmd[cmd.index("--cache-reuse") + 1] == "256"
+    assert "--no-warmup" in cmd
+    ot_vals = [cmd[i + 1] for i, t in enumerate(cmd) if t == "-ot"]
+    assert ot_vals == ["blk.0..15.ffn_.*_exps.=CPU", "blk.16..31.ffn_.*_exps.=CPU"]
+    assert server._strip_flag(["--no-warmup", "-c", "4096"], "--no-warmup") == ["-c", "4096"]
+    assert server._strip_flag(["--cache-reuse", "256", "-c", "4096"], "--cache-reuse") == ["-c", "4096"]
+
+
+def test_server_start_oom_drops_draft_model_first(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAPTOR_HOME", str(tmp_path / "home"))
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    (eng_dir / ("llama-server.exe" if os.name == "nt" else "llama-server")).write_bytes(b"")
+    model_file = tmp_path / "m.gguf"
+    model_file.write_bytes(b"GGUF")
+
+    cmds: list[list[str]] = []
+
+    class FakeProc:
+        pid = 99999
+
+        def poll(self):
+            return 1
+
+    def fake_popen(cmd, **kw):
+        cmds.append(list(cmd))
+        return FakeProc()
+
+    monkeypatch.setattr(server, "running_state", lambda: None)
+    monkeypatch.setattr(server, "stop_quiet", lambda: None)
+    monkeypatch.setattr(server.subprocess, "Popen", fake_popen)
+    # First attempt fails with OOM, second attempt succeeds
+    ready_calls = {"n": 0}
+
+    def fake_wait_ready(*a, **kw):
+        ready_calls["n"] += 1
+        return ready_calls["n"] >= 2
+
+    monkeypatch.setattr(server, "wait_ready", fake_wait_ready)
+    monkeypatch.setattr(server, "tail_log", lambda *a, **k: ["CUDA error: out of memory"])
+
+    plan = {
+        "model": "Test",
+        "path": str(model_file),
+        "placement": "gpu",
+        "gpu_layers": 32,
+        "total_layers": 32,
+        "ctx_pick": 8192,
+        "kv": "q8",
+        "category": "llm",
+        "flags": [],
+        "draft_model": "/models/draft.gguf",
+    }
+    res = server.start(eng_dir, plan, Config({"free_ram_on_launch": False}), wait=True, max_attempts=3)
+    assert res["ok"] is True
+    assert len(cmds) == 2
+    assert "--model-draft" in cmds[0]
+    assert "--model-draft" not in cmds[1]
+    # GPU layers and ctx were preserved because dropping draft_model resolved the first OOM
+    assert cmds[1][cmds[1].index("-ngl") + 1] == "32"
+    assert cmds[1][cmds[1].index("-c") + 1] == "8192"
+
+
+def test_engines_fit_params_fallback_and_parse(tmp_path, monkeypatch):
+    eng_dir = tmp_path / "eng"
+    eng_dir.mkdir()
+    e = eng.Engine(eng_dir, "llama-cuda", "workspace")
+    model_file = tmp_path / "m.gguf"
+    model_file.write_bytes(b"GGUF")
+
+    # Missing llama-fit-params binary -> None
+    assert eng.fit_params(e, model_file, 8192, "q8") is None
+
+    # Present binary returning parsed flags
+    fp_bin = eng_dir / ("llama-fit-params.exe" if os.name == "nt" else "llama-fit-params")
+    fp_bin.write_bytes(b"")
+    monkeypatch.setattr(eng, "run_capture", lambda cmd, timeout=8.0: (0, "-ngl 28 -c 4096", ""))
+    parsed = eng.fit_params(e, model_file, 8192, "q8")
+    assert parsed is not None and parsed["gpu_layers"] == 28 and parsed["ctx"] == 4096
+
+    # Failing binary -> None
+    monkeypatch.setattr(eng, "run_capture", lambda cmd, timeout=8.0: (1, "", "error"))
+    assert eng.fit_params(e, model_file, 8192, "q8") is None

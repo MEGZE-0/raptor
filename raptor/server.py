@@ -40,7 +40,7 @@ _FLAGS_WITH_VALUE = {
     "-fa", "-ctk", "-ctv", "--api-key", "--api-key-file", "--jinja", "--chat-template", "--lora",
     "-ot", "--override-tensor", "-b", "--batch-size", "-ub", "--ubatch-size",
     "-t", "--threads", "-tb", "--threads-batch", "--model-draft", "-ngld",
-    "--draft-max", "--draft-min", "--draft-p-min",
+    "--draft-max", "--draft-min", "--draft-p-min", "--prio", "--cache-reuse",
 }
 
 
@@ -108,7 +108,7 @@ def _strip_flag(cmd: list[str], flag: str) -> list[str]:
     """Remove a generated flag (and its value, for value-taking flags) from argv."""
     out: list[str] = []
     i = 0
-    takes_value = flag not in ("--jinja", "--embeddings", "--no-mmap")
+    takes_value = flag not in ("--jinja", "--embeddings", "--no-mmap", "--no-warmup", "--mlock", "--cont-batching")
     while i < len(cmd):
         tok = cmd[i]
         if tok == flag:
@@ -149,29 +149,46 @@ def build_command(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | No
     placement = plan.get("placement")
     flags_tokens = [tok for f in (plan.get("flags") or []) for tok in str(f).split()]
     extra_set = set(extra or [])
+    flash_attn = True if (cfg is None or cfg.get("flash_attn") is None) else bool(cfg.get("flash_attn"))
     if placement in ("gpu", "hybrid", "mmap"):
         layers = plan.get("gpu_layers")
         if layers is None:
             layers = plan.get("total_layers") or 0
         cmd += ["-ngl", str(int(layers))]
-        cmd += ["-fa", "on", "-ctk", kv_ctk, "-ctv", kv_ctv]
-        for fflag in ("--n-cpu-moe", "-ot"):
-            if fflag in flags_tokens and fflag not in extra_set:
-                i = flags_tokens.index(fflag)
-                if i + 1 < len(flags_tokens):
-                    cmd += [fflag, str(flags_tokens[i + 1])]
+        if flash_attn:
+            cmd += ["-fa", "on"]
+        cmd += ["-ctk", kv_ctk, "-ctv", kv_ctv]
+        if "--n-cpu-moe" in flags_tokens and "--n-cpu-moe" not in extra_set:
+            i = flags_tokens.index("--n-cpu-moe")
+            if i + 1 < len(flags_tokens):
+                cmd += ["--n-cpu-moe", str(flags_tokens[i + 1])]
+        for idx, tok in enumerate(flags_tokens):
+            if tok == "-ot" and "-ot" not in extra_set and idx + 1 < len(flags_tokens):
+                cmd += ["-ot", str(flags_tokens[idx + 1])]
         if placement == "mmap":
             cmd += ["--load-mode", "mmap"]
     elif placement in ("cpu", "unsupported"):
-        cmd += ["-ngl", "0", "-fa", "on", "-ctk", kv_ctk, "-ctv", kv_ctv]
+        cmd += ["-ngl", "0"]
+        if flash_attn:
+            cmd += ["-fa", "on"]
+        cmd += ["-ctk", kv_ctk, "-ctv", kv_ctv]
 
-    for fflag in ("-t", "-tb", "-b", "-ub"):
+    for fflag in ("-t", "-tb", "-b", "-ub", "--prio"):
         if fflag in flags_tokens and fflag not in extra_set and fflag not in cmd:
             i = flags_tokens.index(fflag)
             if i + 1 < len(flags_tokens):
                 cmd += [fflag, str(flags_tokens[i + 1])]
+    if cfg is not None:
+        if "-b" not in cmd and "-b" not in extra_set and cfg.get("batch_size") is not None:
+            cmd += ["-b", str(int(cfg.get("batch_size")))]
+        if "-ub" not in cmd and "-ub" not in extra_set and cfg.get("ubatch_size") is not None:
+            cmd += ["-ub", str(int(cfg.get("ubatch_size")))]
     if "--no-mmap" in flags_tokens and "--no-mmap" not in extra_set and "--no-mmap" not in cmd:
         cmd += ["--no-mmap"]
+    if "--cache-reuse" not in extra_set and "--cache-reuse" not in cmd:
+        cmd += ["--cache-reuse", "256"]
+    if "--no-warmup" not in extra_set and "--no-warmup" not in cmd:
+        cmd += ["--no-warmup"]
 
     # --- serving options
     if jinja is None:
@@ -422,6 +439,7 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
 
     cur_plan = dict(plan)
     cur_ctx = int(ctx or plan.get("ctx_pick") or 8192)
+    cur_draft = draft_model if draft_model is not None else (cur_plan.get("draft_model") or (cfg.get("draft_model") if cfg else None))
     disable: set[str] = set()
     recovery: list[str] = []
     attempts = max(1, int(max_attempts)) if resilient else 1
@@ -431,7 +449,7 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
     for attempt in range(attempts):
         cmd = build_command(engine_dir, cur_plan, cfg, port, host, cur_ctx, extra, api_key,
                             mmproj=mmproj, embeddings=embeddings, parallel=parallel, jinja=jinja,
-                            vision=use_vision, disable_flags=disable, lora=lora, draft_model=draft_model)
+                            vision=use_vision, disable_flags=disable, lora=lora, draft_model=cur_draft or "")
         env = os.environ.copy()
         env["PATH"] = str(Path(engine_dir)) + os.pathsep + env.get("PATH", "") if Path(engine_dir).is_dir() else env.get("PATH", "")
         if not IS_WIN:
@@ -497,20 +515,26 @@ def start(engine_dir: str | Path, plan: dict[str, Any], cfg: Config | None = Non
                 recovery.append(f"retried without {flag}")
                 changed = True
         elif attempt + 1 < attempts and reason == "oom":
-            gl = cur_plan.get("gpu_layers") or 0
-            if gl > 0 and cur_plan.get("placement") in ("gpu", "hybrid", "mmap"):
-                nl = max(0, int(gl * 0.7))
-                if nl >= gl:
-                    nl = gl - 1
-                if nl != gl:
-                    cur_plan["gpu_layers"] = nl
-                    recovery.append(f"reduced GPU layers to {nl}")
-                    changed = True
-            nctx = max(512, int(cur_ctx * 0.75))
-            if nctx < cur_ctx:
-                cur_ctx = nctx
-                recovery.append(f"reduced context to {nctx}")
+            if cur_draft:
+                cur_draft = ""
+                cur_plan["draft_model"] = None
+                recovery.append("dropped draft_model")
                 changed = True
+            else:
+                gl = cur_plan.get("gpu_layers") or 0
+                if gl > 0 and cur_plan.get("placement") in ("gpu", "hybrid", "mmap"):
+                    nl = max(0, int(gl * 0.7))
+                    if nl >= gl:
+                        nl = gl - 1
+                    if nl != gl:
+                        cur_plan["gpu_layers"] = nl
+                        recovery.append(f"reduced GPU layers to {nl}")
+                        changed = True
+                nctx = max(512, int(cur_ctx * 0.75))
+                if nctx < cur_ctx:
+                    cur_ctx = nctx
+                    recovery.append(f"reduced context to {nctx}")
+                    changed = True
         if changed:
             stop_quiet()
             continue
