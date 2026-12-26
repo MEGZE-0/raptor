@@ -111,8 +111,8 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir -p release
-          cp artifacts/raptor-windows-x64/raptor.exe release/raptor-windows-x64.exe
-          cp artifacts/raptor-linux-x64/raptor release/raptor-linux-x64
+          cp artifacts/raptor-windows-x64/dist/raptor.exe release/raptor-windows-x64.exe
+          cp artifacts/raptor-linux-x64/dist/raptor release/raptor-linux-x64
           chmod +x release/raptor-linux-x64
           if [ -d artifacts/raptor-linux-packages ]; then
             cp artifacts/raptor-linux-packages/* release/
